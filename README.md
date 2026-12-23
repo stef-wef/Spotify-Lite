@@ -2,7 +2,7 @@
 
 > **Direkt herunterladen, entpacken, installieren — fertig!**
 >
-> ### 👉 [Spotify_Lite_fuer_Freunde.zip herunterladen (v1.2.0)](https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite_fuer_Freunde.zip)
+> ### 👉 [Spotify_Lite_fuer_Freunde.zip herunterladen (v1.3.0)](https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite_fuer_Freunde.zip)
 
 Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB beim offiziellen Desktop-Client). Läuft komplett ohne Browser/GPU-Last mit unsichtbarer Audio-Engine im Hintergrund.
 
@@ -23,10 +23,10 @@ Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB be
 - **Ultra-sparsam:** ~35 MB Private RAM (`SpotifyOverlay.exe`) + ~15 MB (`spotify_player.exe`), 0 % GPU-Last
 - **Zuverlässige Audio-Ausgabe (v1.2.0):** Wählt automatisch deinen PC (`Spotify Lite`) als aktives Gerät, hebt versehentliche Stummschaltung auf und erneuert Spotify-Tokens automatisch
 - **Dynamische Album-Farben:** Passt Akzentfarbe, Glow, Rand, Buttons und Slider automatisch ans aktuelle Cover an *(im Tray abschaltbar)*
-- **Playlists, Lieblingssongs, Zuletzt & Suche:** Echte abgerundete Cover-Thumbnails + persistente **Letzte Suchanfragen**
+- **Playlists, Lieblingssongs, Zuletzt & Suche:** Lange Listen werden vollständig geladen (bis 2000 Titel), mit echten abgerundeten Cover-Thumbnails + gespeicherten **Letzten Suchanfragen**
 - **Flackerfreie Custom-UI:** Doppelt gepufferte Track-Liste, eigene dünne dunkle Scrollbar, flüssiger Seek-Balken, Shuffle & **`∞ Autoplay`**
 - **Unsichtbare Audio-Engine:** Kein offenes Terminal-Fenster nötig; per-App WASAPI-Lautstärkeregler (verändert nur Spotify, nicht Spiel oder Discord)
-- **GitHub Auto-Updater:** Prüft beim Start automatisch (und jederzeit im Tray-Menü) auf neue Versionen — Login, Playlists und Suchverlauf bleiben erhalten
+- **GitHub Auto-Updater:** Prüft jedes Paket per SHA-256-Prüfsumme und startet die App danach in jedem Fall wieder. Sucht beim Start automatisch (und jederzeit im Tray-Menü) auf neue Versionen — Login, Playlists und Suchverlauf bleiben erhalten
 - **Eingebautes Debugging (v1.2.0):** Rechtsklick auf das Tray-Symbol → **`Debug-Log öffnen`** zeigt direkt Status, API-Meldungen und die letzten Zeilen der Audio-Engine
 
 ---
@@ -67,6 +67,8 @@ src/Overlay.cs                         Quellcode des C# WinForms Overlays
 assets/SpotifyLite.ico                 Multi-Auflösungs-Icon (16–256 px)
 config/app.toml                        Standard-Konfiguration für spotify_player
 build.bat                              Kompiliert app\SpotifyOverlay.exe (csc.exe, /warn:4 /warnaserror+)
+package.ps1                            Baut EXE, Release-ZIP und version.json (inkl. Prüfsumme)
+THIRD-PARTY-LICENSES.txt               Lizenz von spotify_player
 LIESMICH.txt                           Kurzanleitung (Deutsch)
 ```
 
@@ -80,4 +82,4 @@ Nutzt den in Windows integrierten .NET-Framework-C#-Compiler (`csc.exe`) — kei
 
 ## Hinweis / Danksagung
 
-Das Audio-Streaming im Hintergrund basiert auf dem Open-Source-Projekt [`spotify_player`](https://github.com/aome510/spotify-player) (MIT-Lizenz).
+Das Audio-Streaming im Hintergrund basiert auf dem Open-Source-Projekt [`spotify_player`](https://github.com/aome510/spotify-player) (MIT-Lizenz, siehe `THIRD-PARTY-LICENSES.txt`).
