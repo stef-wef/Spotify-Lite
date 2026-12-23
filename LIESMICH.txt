@@ -1,13 +1,13 @@
-﻿Spotify Lite - Ultra-leichter Musikplayer (~35 MB RAM)
-======================================================
+Spotify Lite v1.2.0 - Ultra-leichter Musikplayer (~35 MB RAM)
+=============================================================
 
 SO EINFACH GEHT'S (3 SCHRITTE):
 1. Diese ZIP-Datei komplett entpacken
    (Rechtsklick auf die ZIP -> "Alle extrahieren...").
 2. "Start_und_Installieren.bat" doppelt anklicken
    (keine Admin-Rechte noetig).
-3. Im Browser einmal bei deinem eigenen Spotify-Konto anmelden
-   und bestaetigen - fertig!
+3. Im Browser bei deinem eigenen Spotify-Konto anmelden
+   und bestaetigen (2 kurze Schritte: Playlists + Audio) - fertig!
 
 WICHTIGE HINWEISE:
 - Du brauchst einen Spotify Premium Account.
@@ -19,6 +19,15 @@ WICHTIGE HINWEISE:
   * Overlay zeigen / verstecken (Alt+M)
   * Album-Farben (Dynamisch) an/aus
   * Bei Spotify anmelden / Konto wechseln
+  * Audio-Engine neu starten
+  * Debug-Log oeffnen (falls etwas nicht klappt)
+  * Nach Updates suchen
   * Beenden
 
-Viel Spass beim Musikhören!
+FALLS KEIN TON KOMMT ODER LIEDER UEBERSPRINGEN:
+- Pruefe, ob dein Spotify-Konto Premium ist.
+- Falls in der offiziellen Spotify-App "Lossless" aktiviert ist,
+  stelle die Audioqualitaet bitte auf "Sehr hoch" um.
+- Rechtsklick aufs Tray-Symbol -> "Debug-Log oeffnen" fuer genaue Diagnose.
+
+Viel Spass beim Musikhoeren!

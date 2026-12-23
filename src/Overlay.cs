@@ -691,6 +691,7 @@ namespace SpotifyOverlay
         public bool IsInteractive = true;
 
         public event EventHandler<float> ValueChangedByUser;
+        public event EventHandler<float> ValueCommittedByUser;
 
         private bool hovering = false;
         private bool dragging = false;
@@ -734,6 +735,7 @@ namespace SpotifyOverlay
             dragging = true;
             Value = PosToVal(e.X);
             Invalidate();
+            if (ValueChangedByUser != null) ValueChangedByUser(this, Value);
             base.OnMouseDown(e);
         }
 
@@ -756,6 +758,7 @@ namespace SpotifyOverlay
                 Value = PosToVal(e.X);
                 Invalidate();
                 if (ValueChangedByUser != null) ValueChangedByUser(this, Value);
+                if (ValueCommittedByUser != null) ValueCommittedByUser(this, Value);
             }
             base.OnMouseUp(e);
         }
@@ -1825,13 +1828,176 @@ namespace SpotifyOverlay
         private bool startedBackendMyself = false;
         private bool loginInProgress = false;
         private bool updateInProgress = false;
-        private const string AppVersion = "1.1.2";
+        private volatile bool pollInFlight = false;
+        private DateTime rateLimitUntilUtc = DateTime.MinValue;
+        private DateTime lastAutoRestartUtc = DateTime.MinValue;
+        private readonly object logLock = new object();
+        private readonly object tokenRefreshLock = new object();
+        private readonly object deviceLock = new object();
+        private string cachedSpotifyLiteDeviceId = "";
+        private bool cachedSpotifyLiteActive = false;
+        private DateTime lastDeviceQueryUtc = DateTime.MinValue;
+        private string activeDeviceName = "";
+        private bool accountTierChecked = false;
+        private bool nonPremiumWarned = false;
+        private bool audioErrorDialogShown = false;
+        private string lastObservedTrackUri = "";
+        private int lastObservedProgressMs = 0;
+        private DateTime lastTrackChangeUtc = DateTime.MinValue;
+        private int rapidSkipCount = 0;
+        private DateTime lastBackendLogCheckUtc = DateTime.MinValue;
+        private string lastReportedBackendError = "";
+        private readonly string debugLogPath;
+        private const int MaxDebugLogBytes = 131072;
+        private const string AppVersion = "1.2.0";
         private const string UpdateManifestUrl = "https://github.com/stef-wef/Spotify-Lite/raw/main/version.json";
         private const string TokenFileName = "d420a117a32841c2b3474932e49fb54b_token.json";
         private const string WebApiClientId = "d420a117a32841c2b3474932e49fb54b";
         private const string WebApiRedirectUri = "http://127.0.0.1:8989/ncspot_login";
         private const string StreamingRedirectUri = "http://127.0.0.1:8989/login";
         private const string WebApiScopes = "user-read-playback-state user-modify-playback-state user-read-currently-playing app-remote-control streaming playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public user-follow-modify user-follow-read user-read-playback-position user-top-read user-read-recently-played user-library-modify user-library-read";
+
+        private void DebugLog(string message)
+        {
+            if (string.IsNullOrEmpty(message)) return;
+            try
+            {
+                lock (logLock)
+                {
+                    if (string.IsNullOrEmpty(debugLogPath)) return;
+                    if (File.Exists(debugLogPath))
+                    {
+                        FileInfo fi = new FileInfo(debugLogPath);
+                        if (fi.Length > MaxDebugLogBytes)
+                        {
+                            byte[] all = File.ReadAllBytes(debugLogPath);
+                            int keep = Math.Min(all.Length, MaxDebugLogBytes / 2);
+                            int start = all.Length - keep;
+                            while (start < all.Length && all[start] != (byte)'\n') start++;
+                            if (start < all.Length) start++;
+                            int len = all.Length - start;
+                            using (FileStream fs = new FileStream(debugLogPath, FileMode.Create, FileAccess.Write, FileShare.Read))
+                            {
+                                byte[] hdr = Encoding.UTF8.GetBytes("[--- log auto-truncated ---]\r\n");
+                                fs.Write(hdr, 0, hdr.Length);
+                                if (len > 0) fs.Write(all, start, len);
+                            }
+                        }
+                    }
+                    string line = "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + "] " + message + Environment.NewLine;
+                    File.AppendAllText(debugLogPath, line, new UTF8Encoding(false));
+                }
+            }
+            catch { }
+        }
+
+        private string GetLatestBackendLogPath()
+        {
+            try
+            {
+                string cacheDir = GetActiveCacheDir();
+                if (!Directory.Exists(cacheDir)) return null;
+                string[] files = Directory.GetFiles(cacheDir, "spotify-player-*.log");
+                if (files == null || files.Length == 0) return null;
+                string newest = files[0];
+                DateTime newestTime = File.GetLastWriteTimeUtc(newest);
+                for (int i = 1; i < files.Length; i++)
+                {
+                    DateTime wt = File.GetLastWriteTimeUtc(files[i]);
+                    if (wt > newestTime)
+                    {
+                        newestTime = wt;
+                        newest = files[i];
+                    }
+                }
+                return newest;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private string[] ReadTailLinesShared(string path, int maxLines)
+        {
+            List<string> result = new List<string>();
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return result.ToArray();
+            try
+            {
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                using (StreamReader sr = new StreamReader(fs, Encoding.UTF8))
+                {
+                    Queue<string> q = new Queue<string>();
+                    string line;
+                    while ((line = sr.ReadLine()) != null)
+                    {
+                        if (q.Count >= maxLines) q.Dequeue();
+                        q.Enqueue(line);
+                    }
+                    result.AddRange(q);
+                }
+            }
+            catch { }
+            return result.ToArray();
+        }
+
+        private void OpenDebugLog()
+        {
+            try
+            {
+                StringBuilder snap = new StringBuilder();
+                snap.AppendLine("=== DIAGNOSTIK-SNAPSHOT (v" + AppVersion + ") ===");
+                snap.AppendLine("BaseDir: " + AppDomain.CurrentDomain.BaseDirectory);
+                snap.AppendLine("PortableMode: " + IsPortableConfigMode());
+                snap.AppendLine("CacheDir: " + GetActiveCacheDir());
+                snap.AppendLine("SpotifyPlayerExe: " + ResolveSpotifyPlayerExe() + " (Exists=" + File.Exists(ResolveSpotifyPlayerExe()) + ")");
+                snap.AppendLine("SpotifyPlayerRunning: " + IsSpotifyPlayerRunning());
+                snap.AppendLine("HasWebToken: " + HasWebApiTokenInActiveCache() + " | HasStreamingCreds: " + HasStreamingCredentials());
+                snap.AppendLine("CachedSpotifyLiteDeviceId: " + (string.IsNullOrEmpty(cachedSpotifyLiteDeviceId) ? "(keins)" : cachedSpotifyLiteDeviceId) + " | ActiveDevice: " + (string.IsNullOrEmpty(activeDeviceName) ? "(unbekannt)" : activeDeviceName));
+                snap.AppendLine("WASAPI Volume: " + AudioMixerHelper.GetAppVolume("spotify_player").ToString("0.00") + " | Muted: " + AudioMixerHelper.IsAppMuted("spotify_player"));
+
+                string spLog = GetLatestBackendLogPath();
+                if (!string.IsNullOrEmpty(spLog))
+                {
+                    snap.AppendLine("--- Letzte 30 Zeilen aus " + Path.GetFileName(spLog) + " ---");
+                    string[] tail = ReadTailLinesShared(spLog, 30);
+                    for (int i = 0; i < tail.Length; i++)
+                    {
+                        string l = tail[i];
+                        if (l.IndexOf("Bearer ", StringComparison.OrdinalIgnoreCase) >= 0) l = "[redacted bearer line]";
+                        snap.AppendLine("  " + l);
+                    }
+                }
+                else
+                {
+                    snap.AppendLine("--- Kein spotify-player-*.log im Cache gefunden ---");
+                }
+
+                string btPath = !string.IsNullOrEmpty(spLog) ? Path.ChangeExtension(spLog, ".backtrace") : null;
+                if (!string.IsNullOrEmpty(btPath) && File.Exists(btPath))
+                {
+                    FileInfo btFi = new FileInfo(btPath);
+                    if (btFi.Length > 0)
+                    {
+                        snap.AppendLine("--- Backtrace (" + Path.GetFileName(btPath) + ") ---");
+                        string[] btTail = ReadTailLinesShared(btPath, 20);
+                        for (int i = 0; i < btTail.Length; i++) snap.AppendLine("  " + btTail[i]);
+                    }
+                }
+                snap.AppendLine("=== ENDE SNAPSHOT ===");
+                DebugLog(snap.ToString());
+
+                if (!File.Exists(debugLogPath))
+                {
+                    File.WriteAllText(debugLogPath, "Spotify Lite Debug-Log erstellt.\r\n", new UTF8Encoding(false));
+                }
+                Process.Start(new ProcessStartInfo("notepad.exe", "\"" + debugLogPath + "\"") { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Debug-Log konnte nicht geöffnet werden:\n" + ex.Message, "Spotify Lite", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
 
         private bool IsPortableConfigMode()
         {
@@ -1914,8 +2080,10 @@ namespace SpotifyOverlay
         public OverlayForm(bool autoLogin)
         {
             autoLoginOnStart = autoLogin;
+            debugLogPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "debug.log");
             settingsPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "overlay_settings.txt");
             recentSearchesPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "recent_searches.txt");
+            DebugLog("Startup v" + AppVersion + " | autoLogin=" + autoLogin + " | portable=" + IsPortableConfigMode() + " | baseDir=" + AppDomain.CurrentDomain.BaseDirectory + " | cacheDir=" + GetActiveCacheDir());
             LoadRecentSearches();
 
             fontTrack = new Font("Segoe UI Semibold", 10.2f, FontStyle.Bold);
@@ -2204,6 +2372,14 @@ namespace SpotifyOverlay
                 {
                     int targetMs = (int)(currentDurationMs * v);
                     lblTimeCur.Text = FormatMs(targetMs);
+                }
+            };
+            seekSlider.ValueCommittedByUser += delegate(object s, float v)
+            {
+                if (currentDurationMs > 0)
+                {
+                    int targetMs = (int)(currentDurationMs * v);
+                    lblTimeCur.Text = FormatMs(targetMs);
                     SeekToAsync(targetMs);
                 }
             };
@@ -2282,6 +2458,13 @@ namespace SpotifyOverlay
                 btnMute.Glyph = isMuted ? "🔇" : (v < 0.45f ? "🔉" : "🔊");
                 btnMute.Invalidate();
                 AudioMixerHelper.SetAppVolume("spotify_player", v);
+            };
+            volSlider.ValueCommittedByUser += delegate(object s, float v)
+            {
+                if (v > 0.01f)
+                {
+                    EnsureConnectVolumeAudibleAsync();
+                }
             };
             tip.SetToolTip(volSlider, "Lautstärke (nur Spotify)");
 
@@ -2890,7 +3073,11 @@ namespace SpotifyOverlay
                 string p = GetActiveCredentialsPath();
                 if (!File.Exists(p)) return false;
                 FileInfo fi = new FileInfo(p);
-                return fi.Length > 10;
+                if (fi.Length <= 10) return false;
+                string json = File.ReadAllText(p, Encoding.UTF8);
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                Dictionary<string, object> dict = ser.Deserialize<Dictionary<string, object>>(json);
+                return dict != null && !string.IsNullOrEmpty(SafeStr(dict, "auth_data"));
             }
             catch
             {
@@ -2907,38 +3094,185 @@ namespace SpotifyOverlay
             return !string.IsNullOrEmpty(ReadAccessToken()) && HasStreamingCredentials();
         }
 
-        private string ReadAccessToken()
+        private string FindTokenFilePath()
         {
-            List<string> candidates = new List<string>();
             if (IsPortableConfigMode())
             {
-                candidates.Add(Path.Combine(GetPortableCacheDir(), TokenFileName));
+                string p = Path.Combine(GetPortableCacheDir(), TokenFileName);
+                return File.Exists(p) ? p : null;
             }
-            else
-            {
-                candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache", "spotify-player", TokenFileName));
-                candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ncspot", "rspotify_token.json"));
-            }
-
-            for (int i = 0; i < candidates.Count; i++)
-            {
-                try
-                {
-                    if (!File.Exists(candidates[i])) continue;
-                    string json = File.ReadAllText(candidates[i], Encoding.UTF8);
-                    JavaScriptSerializer ser = new JavaScriptSerializer();
-                    Dictionary<string, object> dict = ser.Deserialize<Dictionary<string, object>>(json);
-                    if (dict != null && dict.ContainsKey("access_token") && dict["access_token"] != null)
-                    {
-                        return dict["access_token"].ToString();
-                    }
-                }
-                catch { }
-            }
+            string p1 = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache", "spotify-player", TokenFileName);
+            if (File.Exists(p1)) return p1;
+            string p2 = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ncspot", "rspotify_token.json");
+            if (File.Exists(p2)) return p2;
             return null;
         }
 
+        private string ReadAccessToken()
+        {
+            string tokenPath = FindTokenFilePath();
+            if (string.IsNullOrEmpty(tokenPath)) return null;
+            try
+            {
+                string json = File.ReadAllText(tokenPath, Encoding.UTF8);
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                Dictionary<string, object> dict = ser.Deserialize<Dictionary<string, object>>(json);
+                if (dict == null) return null;
+
+                string expiresAtStr = SafeStr(dict, "expires_at");
+                DateTime expiresAtUtc;
+                if (!string.IsNullOrEmpty(expiresAtStr)
+                    && DateTime.TryParse(expiresAtStr, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out expiresAtUtc))
+                {
+                    if (expiresAtUtc <= DateTime.UtcNow.AddSeconds(120))
+                    {
+                        string refreshed = RefreshWebApiToken(tokenPath, SafeStr(dict, "refresh_token"), SafeStr(dict, "scope"));
+                        if (!string.IsNullOrEmpty(refreshed)) return refreshed;
+                    }
+                }
+
+                string at = SafeStr(dict, "access_token");
+                return string.IsNullOrEmpty(at) ? null : at;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private string RefreshWebApiToken(string tokenPath, string refreshToken, string existingScope)
+        {
+            if (string.IsNullOrEmpty(refreshToken) || string.IsNullOrEmpty(tokenPath)) return null;
+            lock (tokenRefreshLock)
+            {
+                try
+                {
+                    // Re-check file in case another thread already refreshed it
+                    if (File.Exists(tokenPath))
+                    {
+                        JavaScriptSerializer checkSer = new JavaScriptSerializer();
+                        Dictionary<string, object> cur = checkSer.Deserialize<Dictionary<string, object>>(File.ReadAllText(tokenPath, Encoding.UTF8));
+                        DateTime curExp;
+                        if (cur != null && DateTime.TryParse(SafeStr(cur, "expires_at"), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out curExp))
+                        {
+                            if (curExp > DateTime.UtcNow.AddSeconds(120))
+                            {
+                                string curAt = SafeStr(cur, "access_token");
+                                if (!string.IsNullOrEmpty(curAt)) return curAt;
+                            }
+                            string curRt = SafeStr(cur, "refresh_token");
+                            if (!string.IsNullOrEmpty(curRt)) refreshToken = curRt;
+                        }
+                    }
+
+                    string formBody = "grant_type=refresh_token"
+                        + "&refresh_token=" + Uri.EscapeDataString(refreshToken)
+                        + "&client_id=" + Uri.EscapeDataString(WebApiClientId);
+                    byte[] bodyBytes = Encoding.UTF8.GetBytes(formBody);
+
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create("https://accounts.spotify.com/api/token");
+                    req.Method = "POST";
+                    req.ContentType = "application/x-www-form-urlencoded";
+                    req.ContentLength = bodyBytes.Length;
+                    req.Timeout = 8000;
+                    using (Stream st = req.GetRequestStream()) st.Write(bodyBytes, 0, bodyBytes.Length);
+
+                    string respJson;
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    {
+                        respJson = sr.ReadToEnd();
+                    }
+
+                    JavaScriptSerializer ser = new JavaScriptSerializer();
+                    Dictionary<string, object> parsed = ser.Deserialize<Dictionary<string, object>>(respJson);
+                    string newAccess = SafeStr(parsed, "access_token");
+                    string newRefresh = SafeStr(parsed, "refresh_token");
+                    string newScope = SafeStr(parsed, "scope");
+                    if (string.IsNullOrEmpty(newRefresh)) newRefresh = refreshToken;
+                    if (string.IsNullOrEmpty(newScope)) newScope = string.IsNullOrEmpty(existingScope) ? WebApiScopes : existingScope;
+                    int expiresIn = 3600;
+                    if (parsed != null && parsed.ContainsKey("expires_in") && parsed["expires_in"] != null)
+                    {
+                        try { expiresIn = Convert.ToInt32(parsed["expires_in"]); } catch { expiresIn = 3600; }
+                    }
+                    if (string.IsNullOrEmpty(newAccess)) return null;
+
+                    Dictionary<string, object> tokenObj = new Dictionary<string, object>();
+                    tokenObj["access_token"] = newAccess;
+                    tokenObj["expires_in"] = expiresIn;
+                    tokenObj["expires_at"] = DateTime.UtcNow.AddSeconds(expiresIn)
+                        .ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ", System.Globalization.CultureInfo.InvariantCulture);
+                    tokenObj["refresh_token"] = newRefresh;
+                    tokenObj["scope"] = newScope;
+
+                    string tmpPath = tokenPath + ".tmp";
+                    File.WriteAllText(tmpPath, ser.Serialize(tokenObj), new UTF8Encoding(false));
+                    File.Copy(tmpPath, tokenPath, true);
+                    try { File.Delete(tmpPath); } catch { }
+
+                    DebugLog("Web API token refreshed successfully (expires_in=" + expiresIn + "s).");
+                    return newAccess;
+                }
+                catch (Exception ex)
+                {
+                    DebugLog("Web API token refresh failed: " + ex.Message);
+                    return null;
+                }
+            }
+        }
+
+        private string ForceRefreshWebApiToken()
+        {
+            string tokenPath = FindTokenFilePath();
+            if (string.IsNullOrEmpty(tokenPath)) return null;
+            try
+            {
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                Dictionary<string, object> dict = ser.Deserialize<Dictionary<string, object>>(File.ReadAllText(tokenPath, Encoding.UTF8));
+                if (dict == null) return null;
+                return RefreshWebApiToken(tokenPath, SafeStr(dict, "refresh_token"), SafeStr(dict, "scope"));
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static string ReadWebExceptionDetails(WebException wex, out int statusCode)
+        {
+            statusCode = 0;
+            if (wex == null) return "";
+            try
+            {
+                HttpWebResponse resp = wex.Response as HttpWebResponse;
+                if (resp != null)
+                {
+                    statusCode = (int)resp.StatusCode;
+                    using (Stream st = resp.GetResponseStream())
+                    {
+                        if (st != null)
+                        {
+                            using (StreamReader sr = new StreamReader(st, Encoding.UTF8))
+                            {
+                                string body = sr.ReadToEnd();
+                                if (body.Length > 260) body = body.Substring(0, 260) + "...";
+                                return body.Replace("\r", " ").Replace("\n", " ");
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            return wex.Message;
+        }
+
         private string ApiRequest(string method, string url, string jsonBody)
+        {
+            return ApiRequestInternal(method, url, jsonBody, true);
+        }
+
+        private string ApiRequestInternal(string method, string url, string jsonBody, bool allowAuthRetry)
         {
             string token = ReadAccessToken();
             if (string.IsNullOrEmpty(token)) return null;
@@ -2946,7 +3280,7 @@ namespace SpotifyOverlay
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             req.Method = method;
             req.Headers.Add("Authorization", "Bearer " + token);
-            req.Timeout = 5000;
+            req.Timeout = 6000;
 
             if (jsonBody != null)
             {
@@ -2960,11 +3294,315 @@ namespace SpotifyOverlay
                 req.ContentLength = 0;
             }
 
-            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-            using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+            try
             {
-                return sr.ReadToEnd();
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    return sr.ReadToEnd();
+                }
             }
+            catch (WebException wex)
+            {
+                int code = 0;
+                int retryAfterSecs = 0;
+                HttpWebResponse errResp = wex.Response as HttpWebResponse;
+                if (errResp != null)
+                {
+                    code = (int)errResp.StatusCode;
+                    if (code == 429)
+                    {
+                        string ra = errResp.Headers["Retry-After"];
+                        if (!int.TryParse(ra, out retryAfterSecs) || retryAfterSecs < 2) retryAfterSecs = 5;
+                        rateLimitUntilUtc = DateTime.UtcNow.AddSeconds(retryAfterSecs);
+                    }
+                }
+
+                string details = ReadWebExceptionDetails(wex, out code);
+                if (code == 401 && allowAuthRetry)
+                {
+                    DebugLog("API 401 on " + method + " " + url + " -> attempting token refresh.");
+                    string newTok = ForceRefreshWebApiToken();
+                    if (!string.IsNullOrEmpty(newTok))
+                    {
+                        return ApiRequestInternal(method, url, jsonBody, false);
+                    }
+                }
+
+                if (code == 429)
+                {
+                    DebugLog("API 429 rate-limit on " + method + " " + url + " (Retry-After=" + retryAfterSecs + "s): " + details);
+                }
+                else
+                {
+                    DebugLog("API error HTTP " + code + " on " + method + " " + url + ": " + details);
+                }
+                throw;
+            }
+        }
+
+        private string AppendQueryParam(string url, string key, string value)
+        {
+            if (string.IsNullOrEmpty(value)) return url;
+            string sep = url.IndexOf('?') >= 0 ? "&" : "?";
+            return url + sep + key + "=" + Uri.EscapeDataString(value);
+        }
+
+        private string EnsureSpotifyLiteDeviceId(bool transferIfInactive, bool forceRefresh)
+        {
+            if (!forceRefresh)
+            {
+                lock (deviceLock)
+                {
+                    if (!string.IsNullOrEmpty(cachedSpotifyLiteDeviceId)
+                        && (DateTime.UtcNow - lastDeviceQueryUtc).TotalSeconds < 12
+                        && (!transferIfInactive || cachedSpotifyLiteActive))
+                    {
+                        return cachedSpotifyLiteDeviceId;
+                    }
+                }
+            }
+
+            JavaScriptSerializer ser = new JavaScriptSerializer();
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                try
+                {
+                    string devJson = ApiRequest("GET", "https://api.spotify.com/v1/me/player/devices", null);
+                    if (!string.IsNullOrEmpty(devJson))
+                    {
+                        Dictionary<string, object> dRoot = ser.Deserialize<Dictionary<string, object>>(devJson);
+                        IList devs = dRoot != null && dRoot.ContainsKey("devices") ? dRoot["devices"] as IList : null;
+                        if (devs != null)
+                        {
+                            string foundId = "";
+                            bool foundActive = false;
+                            int foundVol = -1;
+                            for (int i = 0; i < devs.Count; i++)
+                            {
+                                Dictionary<string, object> d = devs[i] as Dictionary<string, object>;
+                                if (d == null) continue;
+                                string dName = SafeStr(d, "name");
+                                if (dName.IndexOf("Spotify Lite", StringComparison.OrdinalIgnoreCase) >= 0)
+                                {
+                                    foundId = SafeStr(d, "id");
+                                    foundActive = d.ContainsKey("is_active") && d["is_active"] is bool && (bool)d["is_active"];
+                                    if (d.ContainsKey("volume_percent") && d["volume_percent"] != null)
+                                    {
+                                        try { foundVol = Convert.ToInt32(d["volume_percent"]); } catch { foundVol = -1; }
+                                    }
+                                    break;
+                                }
+                            }
+
+                            if (!string.IsNullOrEmpty(foundId))
+                            {
+                                lock (deviceLock)
+                                {
+                                    cachedSpotifyLiteDeviceId = foundId;
+                                    cachedSpotifyLiteActive = foundActive;
+                                    lastDeviceQueryUtc = DateTime.UtcNow;
+                                }
+
+                                if (transferIfInactive && !foundActive)
+                                {
+                                    DebugLog("Transferring playback to Spotify Lite device (" + foundId + ", devices=" + devs.Count + ").");
+                                    try
+                                    {
+                                        Dictionary<string, object> tp = new Dictionary<string, object>();
+                                        tp["device_ids"] = new string[] { foundId };
+                                        tp["play"] = false;
+                                        ApiRequest("PUT", "https://api.spotify.com/v1/me/player", ser.Serialize(tp));
+                                        System.Threading.Thread.Sleep(250);
+                                        lock (deviceLock) { cachedSpotifyLiteActive = true; }
+                                    }
+                                    catch (Exception tex)
+                                    {
+                                        DebugLog("Transfer playback failed: " + tex.Message);
+                                    }
+                                }
+
+                                if (foundVol == 0 && !isMuted)
+                                {
+                                    DebugLog("Spotify Lite Connect volume was 0% -> restoring to 80%.");
+                                    try
+                                    {
+                                        ApiRequest("PUT", AppendQueryParam("https://api.spotify.com/v1/me/player/volume?volume_percent=80", "device_id", foundId), null);
+                                    }
+                                    catch { }
+                                }
+
+                                return foundId;
+                            }
+                            else
+                            {
+                                DebugLog("Spotify Lite not in /devices (attempt " + (attempt + 1) + "/3, total devices=" + devs.Count + ").");
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    DebugLog("Device lookup failed (attempt " + (attempt + 1) + "): " + ex.Message);
+                }
+
+                if (attempt == 0 && !IsSpotifyPlayerRunning() && HasCompleteLogin())
+                {
+                    SafeUi(delegate { EnsureHiddenBackendRunning(); });
+                }
+                if (attempt < 2) System.Threading.Thread.Sleep(750);
+            }
+
+            lock (deviceLock)
+            {
+                return cachedSpotifyLiteDeviceId;
+            }
+        }
+
+        private void EnsureConnectVolumeAudibleAsync()
+        {
+            Task.Run(delegate
+            {
+                try
+                {
+                    string devId = EnsureSpotifyLiteDeviceId(false, false);
+                    if (string.IsNullOrEmpty(devId)) return;
+                    string json = ApiRequest("GET", "https://api.spotify.com/v1/me/player", null);
+                    if (string.IsNullOrEmpty(json)) return;
+                    JavaScriptSerializer ser = new JavaScriptSerializer();
+                    Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(json);
+                    Dictionary<string, object> dev = root != null && root.ContainsKey("device") ? root["device"] as Dictionary<string, object> : null;
+                    if (dev != null && dev.ContainsKey("volume_percent") && dev["volume_percent"] != null)
+                    {
+                        int vp = Convert.ToInt32(dev["volume_percent"]);
+                        if (vp < 40)
+                        {
+                            DebugLog("Spotify Connect device volume low (" + vp + "%) -> setting to 85% so WASAPI slider controls cleanly.");
+                            ApiRequest("PUT", AppendQueryParam("https://api.spotify.com/v1/me/player/volume?volume_percent=85", "device_id", devId), null);
+                        }
+                    }
+                }
+                catch { }
+            });
+        }
+
+        private void CheckAccountTierAsync()
+        {
+            if (accountTierChecked) return;
+            accountTierChecked = true;
+            Task.Run(delegate
+            {
+                try
+                {
+                    string json = ApiRequest("GET", "https://api.spotify.com/v1/me", null);
+                    if (string.IsNullOrEmpty(json)) return;
+                    JavaScriptSerializer ser = new JavaScriptSerializer();
+                    Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(json);
+                    if (root == null) return;
+                    string product = SafeStr(root, "product");
+                    string country = SafeStr(root, "country");
+                    DebugLog("Account check: product=" + product + " | country=" + country);
+
+                    if (!string.IsNullOrEmpty(product) && !string.Equals(product, "premium", StringComparison.OrdinalIgnoreCase))
+                    {
+                        SafeUi(delegate
+                        {
+                            lblFooterStatus.Text = "Spotify Premium erforderlich (" + product + ")";
+                            if (!nonPremiumWarned)
+                            {
+                                nonPremiumWarned = true;
+                                MessageBox.Show(
+                                    "Dein Spotify-Konto hat aktuell keinen Premium-Status (Tarif: " + product + ").\n\n"
+                                    + "Für direktes Audio-Streaming über Spotify Lite wird von Spotify zwingend ein Spotify Premium Account benötigt.",
+                                    "Spotify Lite - Hinweis",
+                                    MessageBoxButtons.OK,
+                                    MessageBoxIcon.Warning);
+                            }
+                        });
+                    }
+                }
+                catch (Exception ex)
+                {
+                    DebugLog("Account tier check failed: " + ex.Message);
+                }
+            });
+        }
+
+        private void CheckBackendLogForAudioErrors(bool triggeredByRapidSkip)
+        {
+            if (!triggeredByRapidSkip && (DateTime.UtcNow - lastBackendLogCheckUtc).TotalSeconds < 6) return;
+            lastBackendLogCheckUtc = DateTime.UtcNow;
+
+            try
+            {
+                string logPath = GetLatestBackendLogPath();
+                if (string.IsNullOrEmpty(logPath)) return;
+                string[] tail = ReadTailLinesShared(logPath, 40);
+                if (tail.Length == 0) return;
+
+                string foundKeyErr = "";
+                string foundAudioErr = "";
+                int symphoniaCount = 0;
+
+                for (int i = tail.Length - 1; i >= 0; i--)
+                {
+                    string line = tail[i];
+                    if (line.IndexOf("Audio key", StringComparison.OrdinalIgnoreCase) >= 0
+                        || line.IndexOf("audio key", StringComparison.OrdinalIgnoreCase) >= 0
+                        || line.IndexOf("Unable to load key", StringComparison.OrdinalIgnoreCase) >= 0
+                        || line.IndexOf("Symphonia Decoder Error", StringComparison.OrdinalIgnoreCase) >= 0
+                        || line.IndexOf("Skipping to next track", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        symphoniaCount++;
+                        if (string.IsNullOrEmpty(foundKeyErr)) foundKeyErr = line;
+                    }
+                    else if (line.IndexOf("StreamError", StringComparison.OrdinalIgnoreCase) >= 0
+                        || line.IndexOf("DefaultStreamConfigError", StringComparison.OrdinalIgnoreCase) >= 0
+                        || line.IndexOf("No audio device", StringComparison.OrdinalIgnoreCase) >= 0
+                        || line.IndexOf("failed to open audio", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        if (string.IsNullOrEmpty(foundAudioErr)) foundAudioErr = line;
+                    }
+                }
+
+                string detected = !string.IsNullOrEmpty(foundKeyErr) ? foundKeyErr : foundAudioErr;
+                if (string.IsNullOrEmpty(detected) && !triggeredByRapidSkip) return;
+                if (!triggeredByRapidSkip && symphoniaCount < 2 && string.IsNullOrEmpty(foundAudioErr)) return;
+
+                if (!string.IsNullOrEmpty(detected) && detected != lastReportedBackendError)
+                {
+                    lastReportedBackendError = detected;
+                    DebugLog("AUDIO DIAGNOSTIC DETECTED (rapidSkip=" + triggeredByRapidSkip + "): " + detected);
+                }
+
+                SafeUi(delegate
+                {
+                    lblFooterStatus.Text = "Audio-Fehler erkannt — Tray -> Debug-Log";
+                    if (!audioErrorDialogShown)
+                    {
+                        audioErrorDialogShown = true;
+                        string hint;
+                        if (!string.IsNullOrEmpty(foundAudioErr))
+                        {
+                            hint = "Windows-Audiogerät konnte nicht initialisiert werden.\n\n"
+                                + "Lösung:\n"
+                                + "1. Windows Sound-Einstellungen -> Ausgabegerät -> Erweitert auf 16-Bit / 44100 Hz oder 48000 Hz stellen.\n"
+                                + "2. Danach im Tray-Menü 'Audio-Engine neu starten' klicken.";
+                        }
+                        else
+                        {
+                            hint = "Spotify Lite erkennt schnelles Überspringen ohne Ton (Audio-Key / Dekodierfehler).\n\n"
+                                + "Häufigste Ursachen & Lösungen:\n"
+                                + "1. Falls in der offiziellen Spotify-App 'Lossless' aktiviert ist -> auf 'Sehr hoch' umstellen.\n"
+                                + "2. Prüfen, ob das angemeldete Konto Spotify Premium hat.\n"
+                                + "3. Falls AdGuard / Pi-hole / VPN aktiv ist -> *.spotify.com zulassen.\n"
+                                + "4. Im Tray-Menü 'Audio-Engine neu starten' oder 'Debug-Log öffnen' für Details.";
+                        }
+                        MessageBox.Show(hint, "Spotify Lite - Audio-Diagnose", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                });
+            }
+            catch { }
         }
 
         private void SafeUi(Action action)
@@ -2979,12 +3617,40 @@ namespace SpotifyOverlay
             {
                 try
                 {
-                    ApiRequest(method, url, null);
+                    bool isPlay = url.IndexOf("/player/play", StringComparison.OrdinalIgnoreCase) >= 0;
+                    string devId = EnsureSpotifyLiteDeviceId(isPlay, false);
+                    string targetUrl = AppendQueryParam(url, "device_id", devId);
+                    try
+                    {
+                        ApiRequest(method, targetUrl, null);
+                    }
+                    catch (WebException wex)
+                    {
+                        int code;
+                        ReadWebExceptionDetails(wex, out code);
+                        if (code == 404)
+                        {
+                            devId = EnsureSpotifyLiteDeviceId(true, true);
+                            targetUrl = AppendQueryParam(url, "device_id", devId);
+                            ApiRequest(method, targetUrl, null);
+                        }
+                        else
+                        {
+                            throw;
+                        }
+                    }
+
+                    if (isPlay && !isMuted && volSlider.Value > 0.01f)
+                    {
+                        AudioMixerHelper.SetAppVolume("spotify_player", volSlider.Value);
+                    }
+
                     System.Threading.Thread.Sleep(220);
                     SafeUi(delegate { PollNowPlayingAsync(); });
                 }
-                catch
+                catch (Exception ex)
                 {
+                    DebugLog("ApiControlAsync fallback media key (" + url + "): " + ex.Message);
                     SendMediaKey(fallbackKey);
                 }
             });
@@ -2996,9 +3662,14 @@ namespace SpotifyOverlay
             {
                 try
                 {
-                    ApiRequest("PUT", "https://api.spotify.com/v1/me/player/seek?position_ms=" + positionMs, null);
+                    string devId = EnsureSpotifyLiteDeviceId(false, false);
+                    string url = AppendQueryParam("https://api.spotify.com/v1/me/player/seek?position_ms=" + positionMs, "device_id", devId);
+                    ApiRequest("PUT", url, null);
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    DebugLog("SeekToAsync failed: " + ex.Message);
+                }
             });
         }
 
@@ -3012,9 +3683,14 @@ namespace SpotifyOverlay
             {
                 try
                 {
-                    ApiRequest("PUT", "https://api.spotify.com/v1/me/player/shuffle?state=" + (nextState ? "true" : "false"), null);
+                    string devId = EnsureSpotifyLiteDeviceId(false, false);
+                    string url = AppendQueryParam("https://api.spotify.com/v1/me/player/shuffle?state=" + (nextState ? "true" : "false"), "device_id", devId);
+                    ApiRequest("PUT", url, null);
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    DebugLog("ToggleShuffleAsync failed: " + ex.Message);
+                }
             });
         }
 
@@ -3025,6 +3701,7 @@ namespace SpotifyOverlay
                 isMuted = false;
                 volSlider.SetValue(lastNonMuteVol > 0.05f ? lastNonMuteVol : 0.7f);
                 AudioMixerHelper.SetAppVolume("spotify_player", volSlider.Value);
+                EnsureConnectVolumeAudibleAsync();
             }
             else
             {
@@ -3046,7 +3723,7 @@ namespace SpotifyOverlay
                 try
                 {
                     JavaScriptSerializer ser = new JavaScriptSerializer();
-                    string body;
+                    string contextBody = null;
                     if (!string.IsNullOrEmpty(item.ContextUri))
                     {
                         Dictionary<string, object> offset = new Dictionary<string, object>();
@@ -3054,48 +3731,72 @@ namespace SpotifyOverlay
                         Dictionary<string, object> payload = new Dictionary<string, object>();
                         payload["context_uri"] = item.ContextUri;
                         payload["offset"] = offset;
-                        body = ser.Serialize(payload);
-                    }
-                    else
-                    {
-                        Dictionary<string, object> payload = new Dictionary<string, object>();
-                        payload["uris"] = new string[] { item.Uri };
-                        body = ser.Serialize(payload);
+                        contextBody = ser.Serialize(payload);
                     }
 
+                    Dictionary<string, object> urisPayload = new Dictionary<string, object>();
+                    urisPayload["uris"] = new string[] { item.Uri };
+                    string urisBody = ser.Serialize(urisPayload);
+
+                    string primaryBody = contextBody != null ? contextBody : urisBody;
+
+                    // ALWAYS target Spotify Lite device first so playback never hijacks a silent phone/TV!
+                    string devId = EnsureSpotifyLiteDeviceId(true, false);
+                    string playUrl = AppendQueryParam("https://api.spotify.com/v1/me/player/play", "device_id", devId);
+                    DebugLog("PlayTrackAsync: uri=" + item.Uri + " | context=" + (item.ContextUri ?? "(none)") + " | device_id=" + (string.IsNullOrEmpty(devId) ? "(none)" : devId));
+
+                    bool started = false;
                     try
                     {
-                        ApiRequest("PUT", "https://api.spotify.com/v1/me/player/play", body);
+                        ApiRequest("PUT", playUrl, primaryBody);
+                        started = true;
                     }
-                    catch
+                    catch (WebException wex)
                     {
-                        string deviceQuery = "";
-                        try
+                        int code;
+                        ReadWebExceptionDetails(wex, out code);
+                        if (code == 404)
                         {
-                            string devJson = ApiRequest("GET", "https://api.spotify.com/v1/me/player/devices", null);
-                            if (!string.IsNullOrEmpty(devJson))
+                            // Device ID may have changed after backend restart -> refresh & transfer
+                            devId = EnsureSpotifyLiteDeviceId(true, true);
+                            playUrl = AppendQueryParam("https://api.spotify.com/v1/me/player/play", "device_id", devId);
+                            try
                             {
-                                Dictionary<string, object> dRoot = ser.Deserialize<Dictionary<string, object>>(devJson);
-                                IList devs = dRoot != null && dRoot.ContainsKey("devices") ? dRoot["devices"] as IList : null;
-                                if (devs != null)
+                                ApiRequest("PUT", playUrl, primaryBody);
+                                started = true;
+                            }
+                            catch (WebException)
+                            {
+                                if (contextBody != null)
                                 {
-                                    for (int i = 0; i < devs.Count; i++)
-                                    {
-                                        Dictionary<string, object> d = devs[i] as Dictionary<string, object>;
-                                        if (d == null) continue;
-                                        string dName = SafeStr(d, "name");
-                                        if (dName.IndexOf("Spotify Lite", StringComparison.OrdinalIgnoreCase) >= 0)
-                                        {
-                                            deviceQuery = "?device_id=" + Uri.EscapeDataString(SafeStr(d, "id"));
-                                            break;
-                                        }
-                                    }
+                                    ApiRequest("PUT", playUrl, urisBody);
+                                    started = true;
                                 }
+                                else throw;
                             }
                         }
-                        catch { }
-                        ApiRequest("PUT", "https://api.spotify.com/v1/me/player/play" + deviceQuery, body);
+                        else if ((code == 400 || code == 403) && contextBody != null)
+                        {
+                            DebugLog("PlayTrackAsync context_uri returned HTTP " + code + " -> retrying with direct uris.");
+                            ApiRequest("PUT", playUrl, urisBody);
+                            started = true;
+                        }
+                        else
+                        {
+                            throw;
+                        }
                     }
+
+                    if (started && !isMuted && volSlider.Value > 0.01f)
+                    {
+                        AudioMixerHelper.SetAppVolume("spotify_player", volSlider.Value);
+                    }
+
+                    // Reset rapid-skip baseline on manual track selection
+                    lastObservedTrackUri = item.Uri;
+                    lastObservedProgressMs = 0;
+                    lastTrackChangeUtc = DateTime.UtcNow;
+                    rapidSkipCount = 0;
 
                     System.Threading.Thread.Sleep(300);
                     SafeUi(delegate
@@ -3117,16 +3818,25 @@ namespace SpotifyOverlay
                 }
                 catch (WebException wex)
                 {
-                    string errTxt = "Fehler beim Starten";
-                    try
+                    int code;
+                    string details = ReadWebExceptionDetails(wex, out code);
+                    string errTxt = code > 0 ? ("Spotify Fehler " + code) : "Fehler beim Starten";
+                    if (code == 403 && details.IndexOf("PREMIUM", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
-                        if (wex.Response != null)
-                            errTxt = "Spotify Fehler " + (int)((HttpWebResponse)wex.Response).StatusCode;
+                        errTxt = "Spotify Premium erforderlich";
                     }
-                    catch { }
+                    else if (code == 404)
+                    {
+                        errTxt = "Audio-Engine nicht verbunden (rechts neu starten)";
+                    }
+                    DebugLog("PlayTrackAsync failed: HTTP " + code + " - " + details);
                     SafeUi(delegate { lblFooterStatus.Text = errTxt; });
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    DebugLog("PlayTrackAsync exception: " + ex.Message);
+                    SafeUi(delegate { lblFooterStatus.Text = "Fehler beim Starten — siehe Debug-Log"; });
+                }
             });
         }
 
@@ -3137,6 +3847,7 @@ namespace SpotifyOverlay
             Task.Run(delegate
             {
                 List<MediaItem> list = new List<MediaItem>();
+                string loadErr = "";
                 try
                 {
                     string json = ApiRequest("GET", "https://api.spotify.com/v1/me/playlists?limit=50", null);
@@ -3171,12 +3882,26 @@ namespace SpotifyOverlay
                         }
                     }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    loadErr = ex.Message;
+                    DebugLog("LoadPlaylistsAsync failed: " + ex.Message);
+                }
 
                 SafeUi(delegate
                 {
                     cachedPlaylists = list;
-                    if (activeTab == "playlists") ShowPlaylistsList();
+                    if (activeTab == "playlists")
+                    {
+                        if (list.Count == 0 && !string.IsNullOrEmpty(loadErr))
+                        {
+                            PopulateList(list, "Deine Playlists", false, "Fehler beim Laden — bitte neu anmelden oder Debug-Log prüfen");
+                        }
+                        else
+                        {
+                            ShowPlaylistsList();
+                        }
+                    }
                 });
             });
         }
@@ -3189,6 +3914,7 @@ namespace SpotifyOverlay
             Task.Run(delegate
             {
                 List<MediaItem> list = new List<MediaItem>();
+                string loadErr = "";
                 try
                 {
                     string url = "https://api.spotify.com/v1/playlists/" + Uri.EscapeDataString(playlistId) + "/tracks?limit=100";
@@ -3210,11 +3936,16 @@ namespace SpotifyOverlay
                         }
                     }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    loadErr = ex.Message;
+                    DebugLog("LoadPlaylistTracksAsync failed: " + ex.Message);
+                }
 
                 SafeUi(delegate
                 {
-                    PopulateList(list, playlistName + " (" + list.Count + " Titel)", true, "Diese Playlist ist leer");
+                    string emptyMsg = !string.IsNullOrEmpty(loadErr) ? "Fehler beim Laden — siehe Debug-Log" : "Diese Playlist ist leer";
+                    PopulateList(list, playlistName + " (" + list.Count + " Titel)", true, emptyMsg);
                 });
             });
         }
@@ -3226,6 +3957,7 @@ namespace SpotifyOverlay
             Task.Run(delegate
             {
                 List<MediaItem> list = new List<MediaItem>();
+                string loadErr = "";
                 try
                 {
                     string json = ApiRequest("GET", "https://api.spotify.com/v1/me/tracks?limit=50", null);
@@ -3246,12 +3978,17 @@ namespace SpotifyOverlay
                         }
                     }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    loadErr = ex.Message;
+                    DebugLog("LoadLikedTracksAsync failed: " + ex.Message);
+                }
 
                 SafeUi(delegate
                 {
                     cachedLiked = list;
-                    if (activeTab == "liked") PopulateList(list, "Deine Lieblingssongs (" + list.Count + ")", false, "Keine Lieblingssongs gefunden");
+                    string emptyMsg = !string.IsNullOrEmpty(loadErr) ? "Fehler beim Laden — siehe Debug-Log" : "Keine Lieblingssongs gefunden";
+                    if (activeTab == "liked") PopulateList(list, "Deine Lieblingssongs (" + list.Count + ")", false, emptyMsg);
                 });
             });
         }
@@ -3263,6 +4000,7 @@ namespace SpotifyOverlay
             Task.Run(delegate
             {
                 List<MediaItem> list = new List<MediaItem>();
+                string loadErr = "";
                 try
                 {
                     string json = ApiRequest("GET", "https://api.spotify.com/v1/me/player/recently-played?limit=30", null);
@@ -3283,12 +4021,17 @@ namespace SpotifyOverlay
                         }
                     }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    loadErr = ex.Message;
+                    DebugLog("LoadRecentTracksAsync failed: " + ex.Message);
+                }
 
                 SafeUi(delegate
                 {
                     cachedRecent = list;
-                    if (activeTab == "recent") PopulateList(list, "Zuletzt gespielt (" + list.Count + ")", false, "Keine kürzlich gespielten Songs");
+                    string emptyMsg = !string.IsNullOrEmpty(loadErr) ? "Fehler beim Laden — siehe Debug-Log" : "Keine kürzlich gespielten Songs";
+                    if (activeTab == "recent") PopulateList(list, "Zuletzt gespielt (" + list.Count + ")", false, emptyMsg);
                 });
             });
         }
@@ -3306,6 +4049,7 @@ namespace SpotifyOverlay
             Task.Run(delegate
             {
                 List<MediaItem> list = new List<MediaItem>();
+                string loadErr = "";
                 try
                 {
                     string url = "https://api.spotify.com/v1/search?type=track&limit=25&q=" + Uri.EscapeDataString(query);
@@ -3326,12 +4070,19 @@ namespace SpotifyOverlay
                         }
                     }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    loadErr = ex.Message;
+                    DebugLog("RunSearchAsync failed: " + ex.Message);
+                }
 
                 SafeUi(delegate
                 {
                     cachedSearch = list;
-                    PopulateList(list, "Suche: \"" + query + "\" (" + list.Count + ")", false, "Keine Ergebnisse für \"" + query + "\"");
+                    string emptyMsg = !string.IsNullOrEmpty(loadErr)
+                        ? "Suche fehlgeschlagen — siehe Debug-Log"
+                        : ("Keine Ergebnisse für \"" + query + "\"");
+                    PopulateList(list, "Suche: \"" + query + "\" (" + list.Count + ")", false, emptyMsg);
                 });
             });
         }
@@ -3381,6 +4132,14 @@ namespace SpotifyOverlay
             }
 
             bool spRunning = IsSpotifyPlayerRunning();
+            if (!spRunning && (DateTime.UtcNow - lastAutoRestartUtc).TotalSeconds > 30)
+            {
+                lastAutoRestartUtc = DateTime.UtcNow;
+                DebugLog("Poll detected spotify_player.exe stopped unexpectedly -> auto-restarting backend.");
+                EnsureHiddenBackendRunning();
+                spRunning = IsSpotifyPlayerRunning();
+            }
+
             if (spRunning != backendOnline)
             {
                 backendOnline = spRunning;
@@ -3393,12 +4152,21 @@ namespace SpotifyOverlay
                 SyncBackendVolume();
             }
 
+            CheckAccountTierAsync();
+
+            if (pollInFlight || DateTime.UtcNow < rateLimitUntilUtc) return;
+            pollInFlight = true;
+
             Task.Run(delegate
             {
                 try
                 {
                     string json = ApiRequest("GET", "https://api.spotify.com/v1/me/player", null);
-                    if (string.IsNullOrEmpty(json)) return;
+                    if (string.IsNullOrEmpty(json))
+                    {
+                        CheckBackendLogForAudioErrors(false);
+                        return;
+                    }
 
                     JavaScriptSerializer ser = new JavaScriptSerializer();
                     Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(json);
@@ -3408,6 +4176,37 @@ namespace SpotifyOverlay
                     bool shuffle = root.ContainsKey("shuffle_state") && root["shuffle_state"] is bool && (bool)root["shuffle_state"];
                     int progMs = root.ContainsKey("progress_ms") && root["progress_ms"] != null ? Convert.ToInt32(root["progress_ms"]) : 0;
 
+                    Dictionary<string, object> dev = root.ContainsKey("device") ? root["device"] as Dictionary<string, object> : null;
+                    string devName = dev != null ? SafeStr(dev, "name") : "";
+                    string devId = dev != null ? SafeStr(dev, "id") : "";
+                    int devVol = -1;
+                    if (dev != null && dev.ContainsKey("volume_percent") && dev["volume_percent"] != null)
+                    {
+                        try { devVol = Convert.ToInt32(dev["volume_percent"]); } catch { devVol = -1; }
+                    }
+                    activeDeviceName = devName;
+
+                    bool isSpotifyLiteActiveNow = !string.IsNullOrEmpty(devName)
+                        && devName.IndexOf("Spotify Lite", StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (isSpotifyLiteActiveNow && !string.IsNullOrEmpty(devId))
+                    {
+                        lock (deviceLock)
+                        {
+                            cachedSpotifyLiteDeviceId = devId;
+                            cachedSpotifyLiteActive = true;
+                            lastDeviceQueryUtc = DateTime.UtcNow;
+                        }
+                        if (devVol == 0 && playing && !isMuted)
+                        {
+                            DebugLog("Active Spotify Lite device has Connect volume 0% while playing -> restoring to 80%.");
+                            try
+                            {
+                                ApiRequest("PUT", AppendQueryParam("https://api.spotify.com/v1/me/player/volume?volume_percent=80", "device_id", devId), null);
+                            }
+                            catch { }
+                        }
+                    }
+
                     Dictionary<string, object> item = root.ContainsKey("item") ? root["item"] as Dictionary<string, object> : null;
                     if (item == null) return;
 
@@ -3415,6 +4214,38 @@ namespace SpotifyOverlay
                     string title = SafeStr(item, "name");
                     string artist = GetArtistsString(item);
                     int durMs = item.ContainsKey("duration_ms") && item["duration_ms"] != null ? Convert.ToInt32(item["duration_ms"]) : 1;
+
+                    // Rapid-skip watchdog: detect tracks auto-skipping every few seconds with ~0 progress
+                    if (!string.IsNullOrEmpty(uri) && playing)
+                    {
+                        if (!string.IsNullOrEmpty(lastObservedTrackUri) && uri != lastObservedTrackUri)
+                        {
+                            double secsSinceChange = (DateTime.UtcNow - lastTrackChangeUtc).TotalSeconds;
+                            if (secsSinceChange > 0.4 && secsSinceChange < 12.0 && lastObservedProgressMs < 10000)
+                            {
+                                rapidSkipCount++;
+                                DebugLog("Rapid track change detected (#" + rapidSkipCount + "): prevProg=" + lastObservedProgressMs + "ms, dt=" + secsSinceChange.ToString("0.1") + "s -> " + title);
+                                if (rapidSkipCount >= 3)
+                                {
+                                    CheckBackendLogForAudioErrors(true);
+                                    rapidSkipCount = 0;
+                                }
+                            }
+                            else
+                            {
+                                rapidSkipCount = 0;
+                            }
+                            lastTrackChangeUtc = DateTime.UtcNow;
+                        }
+                        else if (string.IsNullOrEmpty(lastObservedTrackUri))
+                        {
+                            lastTrackChangeUtc = DateTime.UtcNow;
+                        }
+                        lastObservedTrackUri = uri;
+                        lastObservedProgressMs = progMs;
+                        if (progMs > 12000) rapidSkipCount = 0;
+                    }
+                    CheckBackendLogForAudioErrors(false);
 
                     string artUrl = "";
                     Dictionary<string, object> album = item.ContainsKey("album") ? item["album"] as Dictionary<string, object> : null;
@@ -3483,6 +4314,11 @@ namespace SpotifyOverlay
                         lblTimeCur.Text = FormatMs(progMs);
                         lblTimeDur.Text = FormatMs(durMs);
 
+                        if (!string.IsNullOrEmpty(devName) && !isSpotifyLiteActiveNow && playing)
+                        {
+                            lblFooterStatus.Text = "Anderes Gerät: " + devName;
+                        }
+
                         float pct = durMs > 0 ? Math.Min(1f, Math.Max(0f, (float)progMs / durMs)) : 0f;
                         seekSlider.SetValue(pct);
 
@@ -3506,6 +4342,10 @@ namespace SpotifyOverlay
                     });
                 }
                 catch { }
+                finally
+                {
+                    pollInFlight = false;
+                }
             });
         }
 
@@ -3576,6 +4416,7 @@ namespace SpotifyOverlay
                 IList tracks = root != null && root.ContainsKey("tracks") ? root["tracks"] as IList : null;
                 if (tracks == null || tracks.Count == 0) return;
 
+                string devId = EnsureSpotifyLiteDeviceId(false, false);
                 int queued = 0;
                 for (int i = 0; i < tracks.Count; i++)
                 {
@@ -3585,7 +4426,8 @@ namespace SpotifyOverlay
                     if (string.IsNullOrEmpty(recUri) || recUri == trackUri) continue;
                     try
                     {
-                        ApiRequest("POST", "https://api.spotify.com/v1/me/player/queue?uri=" + Uri.EscapeDataString(recUri), null);
+                        string qUrl = AppendQueryParam("https://api.spotify.com/v1/me/player/queue?uri=" + Uri.EscapeDataString(recUri), "device_id", devId);
+                        ApiRequest("POST", qUrl, null);
                         queued++;
                     }
                     catch { }
@@ -3635,6 +4477,7 @@ namespace SpotifyOverlay
             });
             menu.Items.Add("Bei Spotify anmelden / Konto wechseln", null, delegate { SwitchAccountAndLogin(); });
             menu.Items.Add("Audio-Engine neu starten", null, delegate { RestartHiddenBackend(); });
+            menu.Items.Add("Debug-Log öffnen", null, delegate { OpenDebugLog(); });
             menu.Items.Add("Nach Updates suchen (v" + AppVersion + ")", null, delegate { CheckForUpdatesAsync(true); });
             menuDynamicColors = new ToolStripMenuItem("Album-Farben (Dynamisch)");
             menuDynamicColors.Checked = dynamicAlbumTheme;
@@ -3720,6 +4563,7 @@ namespace SpotifyOverlay
 
                     if (CompareVersions(remoteVersion, AppVersion) > 0 && !string.IsNullOrEmpty(zipUrl))
                     {
+                        DebugLog("Update available: v" + remoteVersion + " (current v" + AppVersion + ")");
                         SafeUi(delegate
                         {
                             string msg = "Eine neue Version von Spotify Lite ist verfügbar!\n\n"
@@ -3749,6 +4593,7 @@ namespace SpotifyOverlay
                 }
                 catch (Exception ex)
                 {
+                    DebugLog("Update check failed: " + ex.Message);
                     if (manualCheck)
                     {
                         SafeUi(delegate
@@ -3797,12 +4642,13 @@ namespace SpotifyOverlay
 
                     StringBuilder sb = new StringBuilder();
                     sb.AppendLine("@echo off");
+                    sb.AppendLine("chcp 65001 >nul");
                     sb.AppendLine("setlocal");
                     sb.AppendLine("timeout /t 2 /nobreak >nul");
                     sb.AppendLine("set \"ZIP=" + zipPath + "\"");
                     sb.AppendLine("set \"EXT=" + extractDir + "\"");
                     sb.AppendLine("set \"DEST=" + appDir + "\"");
-                    sb.AppendLine("powershell -NoProfile -ExecutionPolicy Bypass -Command \"Expand-Archive -Path '%ZIP%' -DestinationPath '%EXT%' -Force\"");
+                    sb.AppendLine("powershell -NoProfile -ExecutionPolicy Bypass -Command \"Expand-Archive -LiteralPath $env:ZIP -DestinationPath $env:EXT -Force\"");
                     sb.AppendLine("set \"NEWAPP=%EXT%\\Spotify Lite\\app\"");
                     sb.AppendLine("if not exist \"%NEWAPP%\\SpotifyOverlay.exe\" exit /b 1");
                     sb.AppendLine("taskkill /F /IM SpotifyOverlay.exe >nul 2>&1");
@@ -3819,7 +4665,8 @@ namespace SpotifyOverlay
                     sb.AppendLine("rd /s /q \"" + tempDir + "\" >nul 2>&1");
                     sb.AppendLine("endlocal");
 
-                    File.WriteAllText(batPath, sb.ToString(), Encoding.ASCII);
+                    File.WriteAllText(batPath, sb.ToString(), new UTF8Encoding(false));
+                    DebugLog("Applying update v" + newVersion + " via " + batPath);
 
                     SafeUi(delegate
                     {
@@ -4243,12 +5090,13 @@ namespace SpotifyOverlay
                     {
                         if (HasStreamingCredentials())
                         {
-                            System.Threading.Thread.Sleep(400);
+                            System.Threading.Thread.Sleep(600);
                             if (!proc.HasExited)
                             {
                                 try { proc.Kill(); } catch { }
                             }
                             System.Threading.Thread.Sleep(300);
+                            DebugLog("Login Phase 2 (streaming credentials.json) succeeded.");
                             return true;
                         }
 
@@ -4292,7 +5140,11 @@ namespace SpotifyOverlay
             }
 
             StopBackend();
+            DebugLog("StartInteractiveLogin invoked (exe=" + exe + ").");
             loginInProgress = true;
+            accountTierChecked = false;
+            nonPremiumWarned = false;
+            audioErrorDialogShown = false;
             lblTrack.Text = "Spotify Lite";
             lblArtist.Text = "Öffne Browser für Spotify-Login...";
             lblFooterStatus.Text = "Warte auf Spotify-Login...";
@@ -4308,17 +5160,21 @@ namespace SpotifyOverlay
 
                 if (!phase1Ok)
                 {
+                    DebugLog("Login Phase 1 (Web API PKCE) starting...");
                     phase1Ok = RunWebApiPkceLogin(out errMsg);
+                    DebugLog("Login Phase 1 result: ok=" + phase1Ok + (string.IsNullOrEmpty(errMsg) ? "" : (" | err=" + errMsg)));
                     if (phase1Ok)
                     {
                         // Give Windows a brief moment to fully release loopback port 8989 before Phase 2 binds it
-                        System.Threading.Thread.Sleep(250);
+                        System.Threading.Thread.Sleep(300);
                     }
                 }
 
                 if (phase1Ok)
                 {
+                    DebugLog("Login Phase 2 (streaming credentials) starting...");
                     phase2Ok = RunStreamingCredentialsLogin(exe, out exitCode, out errMsg);
+                    DebugLog("Login Phase 2 result: ok=" + phase2Ok + " | exitCode=" + exitCode + (string.IsNullOrEmpty(errMsg) ? "" : (" | err=" + errMsg)));
                 }
 
                 SafeUi(delegate
@@ -4419,25 +5275,67 @@ namespace SpotifyOverlay
                 string exe = ResolveSpotifyPlayerExe();
                 if (!File.Exists(exe))
                 {
+                    DebugLog("EnsureHiddenBackendRunning: spotify_player.exe missing at " + exe);
                     lblFooterStatus.Text = "spotify_player.exe fehlt";
                     return;
                 }
+                string cliArgs = GetBackendCliArgs();
                 ProcessStartInfo psi = new ProcessStartInfo();
                 psi.FileName = exe;
-                psi.Arguments = GetBackendCliArgs();
+                psi.Arguments = cliArgs;
                 psi.WorkingDirectory = Path.GetDirectoryName(exe);
                 psi.WindowStyle = ProcessWindowStyle.Hidden;
                 psi.CreateNoWindow = true;
                 psi.UseShellExecute = true;
-                Process.Start(psi);
+                Process startedProc = Process.Start(psi);
+                int startedPid = startedProc != null ? startedProc.Id : -1;
+                DebugLog("EnsureHiddenBackendRunning: launched spotify_player.exe (PID=" + startedPid + ") args=" + cliArgs);
                 startedBackendMyself = true;
                 backendOnline = true;
+                lock (deviceLock)
+                {
+                    cachedSpotifyLiteDeviceId = "";
+                    cachedSpotifyLiteActive = false;
+                    lastDeviceQueryUtc = DateTime.MinValue;
+                }
                 btnTerminal.Glyph = "↻ Engine";
                 btnTerminal.Invalidate();
                 statusDot.Invalidate();
                 lblFooterStatus.Text = "Spotify Lite aktiv (unsichtbar)  •  Alt+M";
+
+                Task.Run(delegate
+                {
+                    System.Threading.Thread.Sleep(1400);
+                    try
+                    {
+                        if (startedProc != null && startedProc.HasExited)
+                        {
+                            int ec = startedProc.ExitCode;
+                            DebugLog("WARNING: spotify_player.exe exited quickly after launch! ExitCode=" + ec);
+                            SafeUi(delegate
+                            {
+                                backendOnline = false;
+                                statusDot.Invalidate();
+                                lblFooterStatus.Text = "Audio-Engine abgestürzt (Code " + ec + ")";
+                            });
+                        }
+                        else if (IsSpotifyPlayerRunning())
+                        {
+                            // Ensure Spotify Lite device is discovered & ready
+                            EnsureSpotifyLiteDeviceId(false, true);
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        if (startedProc != null) { try { startedProc.Dispose(); } catch { } }
+                    }
+                });
             }
-            catch { }
+            catch (Exception ex)
+            {
+                DebugLog("EnsureHiddenBackendRunning exception: " + ex.Message);
+            }
         }
 
         private void StopBackend()
@@ -4456,6 +5354,10 @@ namespace SpotifyOverlay
 
         private void RestartHiddenBackend()
         {
+            DebugLog("RestartHiddenBackend invoked by user.");
+            audioErrorDialogShown = false;
+            rapidSkipCount = 0;
+            lastReportedBackendError = "";
             lblFooterStatus.Text = "Starte Audio-Engine neu...";
             StopBackend();
             Task.Run(delegate
@@ -4513,11 +5415,28 @@ namespace SpotifyOverlay
             if (vol == null) return -1f;
             try
             {
+                bool muted;
+                vol.GetMute(out muted);
+                if (muted) return 0f;
                 float level;
                 vol.GetMasterVolume(out level);
                 return level;
             }
             catch { return -1f; }
+            finally { Marshal.ReleaseComObject(vol); }
+        }
+
+        public static bool IsAppMuted(string processName)
+        {
+            ISimpleAudioVolume vol = GetVolumeObject(processName);
+            if (vol == null) return false;
+            try
+            {
+                bool muted;
+                vol.GetMute(out muted);
+                return muted;
+            }
+            catch { return false; }
             finally { Marshal.ReleaseComObject(vol); }
         }
 
@@ -4531,6 +5450,7 @@ namespace SpotifyOverlay
             {
                 Guid g = Guid.Empty;
                 vol.SetMasterVolume(level, ref g);
+                vol.SetMute(level <= 0.005f, ref g);
             }
             catch { }
             finally { Marshal.ReleaseComObject(vol); }
@@ -4663,6 +5583,10 @@ namespace SpotifyOverlay
             int SetMasterVolume(float fLevel, ref Guid EventContext);
             [PreserveSig]
             int GetMasterVolume(out float pfLevel);
+            [PreserveSig]
+            int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, ref Guid EventContext);
+            [PreserveSig]
+            int GetMute([MarshalAs(UnmanagedType.Bool)] out bool pbMute);
         }
     }
 }

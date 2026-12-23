@@ -1,5 +1,5 @@
 {
-  "version": "1.1.2",
+  "version": "1.2.0",
   "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite_fuer_Freunde.zip",
-  "notes": "Fix für Spotify-Login (Schritt 2/2 Audio-Verbindung): Getrennte OAuth-Redirect-URIs für Playlists (/ncspot_login) und Audio-Streaming (/login)"
+  "notes": "Fix für Audio-Ausgabe & Song-Skipping: Zielgerät 'Spotify Lite' wird immer automatisch aktiviert, automatischer Token-Refresh, WASAPI Unmute + Connect-Volume-Schutz, Seek-Slider ohne API-Spam, eingebautes Debug-Log im Tray & verbesserter 1-Klick-Installer."
 }
