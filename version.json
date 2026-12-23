@@ -1,6 +1,6 @@
 {
-  "version": "1.6.3",
-  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip?v=1.6.3",
-  "sha256": "41c2bd4c42c38a7c8d17d5ae2c1ddb0008be9939d1a036a68c5a361a8d31abee",
-  "notes": "Farbwelle läuft beim Zurückspringen in die Gegenrichtung. Songwechsel, Pause und Weiter werden schneller angezeigt und gehen nicht mehr verloren, wenn Spotify kurz bremst."
+  "version": "1.6.4",
+  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip?v=1.6.4",
+  "sha256": "cd5fd06fadd1b4b4fb0f563479f556b12166daa540d82b61c76dea0f1afc2406",
+  "notes": "Wenn Songs ohne Ton übersprungen werden, nennt die Meldung jetzt den genauen Grund. Neu seit 1.6.3: Farbwelle läuft beim Zurückspringen in die Gegenrichtung, Songwechsel werden schneller angezeigt."
 }
