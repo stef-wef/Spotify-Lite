@@ -8,5 +8,5 @@ name = "Spotify Lite"
 device_type = "computer"
 volume = 80
 bitrate = 320
-normalization = true
+normalization = false
 autoplay = true
