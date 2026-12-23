@@ -2,7 +2,7 @@
 
 > **Direkt herunterladen, entpacken, installieren — fertig!**
 >
-> ### 👉 [Spotify_Lite.zip herunterladen (v1.3.0)](https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite_fuer_Freunde.zip)
+> ### 👉 [Spotify_Lite.zip herunterladen (v1.3.0)](https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify.zip)
 
 Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB beim offiziellen Desktop-Client). Läuft komplett ohne Browser/GPU-Last mit unsichtbarer Audio-Engine im Hintergrund.
 
@@ -12,7 +12,7 @@ Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB be
 
 ## Installation (3 Schritte)
 
-1. Oben auf **[Spotify_Lite_fuer_Freunde.zip herunterladen](https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite_fuer_Freunde.zip)** klicken und die ZIP-Datei komplett **entpacken** *(Rechtsklick → „Alle extrahieren...“)*
+1. Oben auf **[Spotify_Lite.zip herunterladen](https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip)** klicken und die ZIP-Datei komplett **entpacken** *(Rechtsklick → „Alle extrahieren...“)*
 2. **`Start_und_Installieren.bat`** doppelt anklicken *(keine Admin-Rechte nötig; aktualisiert auch bestehende Installationen automatisch)*
 3. Im Browser bei deinem eigenen Spotify-Konto anmelden und bestätigen *(2 kurze Bestätigungen: Playlists + Audio-Engine)* — **fertig!**
 
