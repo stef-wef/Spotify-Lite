@@ -145,6 +145,11 @@ namespace SpotifyOverlay
             return HslToRgb(h, s1 + (s2 - s1) * t, l1 + (l2 - l1) * t);
         }
 
+        public static Color Fade(Color c, float alpha)
+        {
+            return alpha >= 1f ? c : Color.FromArgb((int)(c.A * Math.Max(0f, alpha)), c);
+        }
+
         public static Color ContrastingForeground(Color c)
         {
             double luma = 0.299 * c.R + 0.587 * c.G + 0.114 * c.B;
@@ -300,6 +305,8 @@ namespace SpotifyOverlay
         public bool IsRecentSearch;
         public string OwnerId;       // playlists
         public bool IsCollaborative; // playlists
+        public string SnapshotId;    // playlists: changes whenever the songs change
+        public int ListOrder;        // playlists: place in the list Spotify sends
     }
 
     internal class TrackClickEventArgs : EventArgs
@@ -517,6 +524,7 @@ namespace SpotifyOverlay
         public bool IsActive = false;
         public bool IsCircle = false;
         public bool IsPrimary = false;
+        public float Alpha = 1f; // fades the whole button (vector glyphs only)
         public int CornerRadius = 8;
         public Font GlyphFont;
 
@@ -570,6 +578,7 @@ namespace SpotifyOverlay
                 fill = HoverBack;
             }
 
+            fill = GdiHelpers.Fade(fill, Alpha);
             if (fill.A > 0)
             {
                 using (SolidBrush br = new SolidBrush(fill))
@@ -581,7 +590,7 @@ namespace SpotifyOverlay
 
             if (!IsPrimary && !IsActive && BorderNormal != Color.Empty)
             {
-                using (Pen bp = new Pen(BorderNormal, 1f))
+                using (Pen bp = new Pen(GdiHelpers.Fade(BorderNormal, Alpha), 1f))
                 {
                     if (IsCircle) g.DrawEllipse(bp, rect);
                     else using (GraphicsPath gp = GdiHelpers.CreateRoundRect(rect, CornerRadius * GdiHelpers.UiScale)) g.DrawPath(bp, gp);
@@ -591,6 +600,7 @@ namespace SpotifyOverlay
             Color fg = (IsPrimary || IsActive)
                 ? ForeActive
                 : ((hovering && ForeHover != Color.Empty) ? ForeHover : ForeNormal);
+            fg = GdiHelpers.Fade(fg, Alpha);
 
             if (IsVectorGlyph(Glyph))
             {
@@ -833,6 +843,7 @@ namespace SpotifyOverlay
         public Color ThumbColor = Color.White;
         public int BarHeight = 4;
         public bool AlwaysShowThumb = false;
+        public float Alpha = 1f;
         public bool IsInteractive = true;
 
         public event EventHandler<float> ValueChangedByUser;
@@ -920,7 +931,7 @@ namespace SpotifyOverlay
             float trackW = Math.Max(1f, w - pad * 2);
             float trackY = (h - BarHeight) / 2f;
 
-            using (SolidBrush br = new SolidBrush(TrackColor))
+            using (SolidBrush br = new SolidBrush(GdiHelpers.Fade(TrackColor, Alpha)))
             using (GraphicsPath gp = GdiHelpers.CreatePill(pad, trackY, trackW, BarHeight))
             {
                 g.FillPath(br, gp);
@@ -930,7 +941,7 @@ namespace SpotifyOverlay
             if (fillW > 1f)
             {
                 Color fc = (hovering || dragging) ? FillHoverColor : FillColor;
-                using (SolidBrush br = new SolidBrush(fc))
+                using (SolidBrush br = new SolidBrush(GdiHelpers.Fade(fc, Alpha)))
                 using (GraphicsPath gp = GdiHelpers.CreatePill(pad, trackY, fillW, BarHeight))
                 {
                     g.FillPath(br, gp);
@@ -942,7 +953,7 @@ namespace SpotifyOverlay
                 float d = (hovering || dragging) ? 11f : 9f;
                 float cx = pad + fillW;
                 float cy = h / 2f;
-                using (SolidBrush br = new SolidBrush(ThumbColor))
+                using (SolidBrush br = new SolidBrush(GdiHelpers.Fade(ThumbColor, Alpha)))
                 {
                     g.FillEllipse(br, cx - d / 2f, cy - d / 2f, d, d);
                 }
@@ -1980,6 +1991,8 @@ namespace SpotifyOverlay
         private const int WM_NCLBUTTONDOWN = 0xA1;
         private const int HTCAPTION = 0x2;
         private const int WM_HOTKEY = 0x0312;
+        private const int WM_MOUSEMOVE = 0x0200;
+        private const int WM_LBUTTONDOWN = 0x0201;
         private const int WM_MOUSEWHEEL = 0x020A;
         private const int HOTKEY_ID = 9001; // first of HotkeyNames.Length ids
 
@@ -2160,7 +2173,7 @@ namespace SpotifyOverlay
         private string lastReportedBackendError = "";
         private readonly string debugLogPath;
         private const int MaxDebugLogBytes = 131072;
-        private const string AppVersion = "1.5.1";
+        private const string AppVersion = "1.6.0";
         private const string UpdateUrlPrefix = "https://github.com/stef-wef/Spotify-Lite/";
         private const string UpdateManifestUrl = "https://github.com/stef-wef/Spotify-Lite/raw/main/version.json";
         private const string TokenFileName = "d420a117a32841c2b3474932e49fb54b_token.json";
@@ -2394,6 +2407,8 @@ namespace SpotifyOverlay
             debugLogPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "debug.log");
             settingsPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "overlay_settings.txt");
             recentSearchesPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "recent_searches.txt");
+            playlistUsagePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "playlist_usage.txt");
+            LoadPlaylistUsage();
             DebugLog("Startup v" + AppVersion + " | autoLogin=" + autoLogin + " | portable=" + IsPortableConfigMode() + " | baseDir=" + AppDomain.CurrentDomain.BaseDirectory + " | cacheDir=" + GetActiveCacheDir());
             LoadRecentSearches();
 
@@ -2433,6 +2448,7 @@ namespace SpotifyOverlay
             BuildTray();
             ApplyRoundedRegion();
             RememberBounds(this);
+            InitMiniView();
             if (savedUiScale != 1f) ApplyUiSize(savedUiScale);
 
             if (startHidden && HasCompleteLogin())
@@ -2500,6 +2516,7 @@ namespace SpotifyOverlay
                 if (this.Visible && AdvanceProgressLocally()) return;
                 PollNowPlayingAsync();
             };
+            this.VisibleChanged += delegate { if (this.Visible) ShowFullView(); };
             this.VisibleChanged += delegate { if (this.Visible && this.IsHandleCreated && pollTimer != null) PollNowPlayingAsync(); };
             pollTimer.Start();
         }
@@ -2512,12 +2529,17 @@ namespace SpotifyOverlay
             polledLastTick = !polledLastTick;
             if (polledLastTick || !isPlaying || ms > currentDurationMs) { polledLastTick = true; return false; }
             lblTimeCur.Text = FormatMs(ms);
-            seekSlider.SetValue((float)ms / currentDurationMs);
+            SetProgress((float)ms / currentDurationMs);
             return true;
         }
 
         public bool PreFilterMessage(ref Message m)
         {
+            if ((m.Msg == WM_MOUSEMOVE || m.Msg == WM_LBUTTONDOWN) && miniTo == 1f && PointerInside())
+            {
+                AnimateMini(0f, 260);
+                WatchPointer(0);
+            }
             if (m.Msg == WM_MOUSEWHEEL && this.Visible && isExpanded && trackList != null && trackList.IsHandleCreated)
             {
                 Point pt = trackList.PointToClient(Cursor.Position);
@@ -2557,6 +2579,177 @@ namespace SpotifyOverlay
             base.WndProc(ref m);
         }
 
+        // --- Mini view ---
+        // Without the mouse the overlay shrinks to cover, title and progress. The window itself keeps its size
+        // and place; only its visible shape and the header controls move, so nothing jumps and the saved
+        // position stays the same. No timer runs while the overlay is small.
+        private const int MINI_W = 236;
+        private const int MINI_H = 56;
+        private const int LeaveDelayMs = 1000;
+        private bool autoMini = true;
+        private float mini = 0f;       // 0 = full, 1 = small
+        private float miniFrom = 0f;
+        private float miniTo = 0f;
+        private bool miniRight = false; // corner it shrinks to: the one closest to the screen edge
+        private bool miniBottom = false;
+        private int miniDurationMs = 1;
+        private DateTime miniStartUtc;
+        private DateTime awaySinceUtc = DateTime.MinValue;
+        private Timer miniTimer;
+        private Timer leaveTimer;
+
+        private static float Lerp(float a, float b, float t) { return a + (b - a) * t; }
+
+        private RectangleF MiniRect()
+        {
+            return new RectangleF(miniRight ? S(W - MINI_W) : 0, miniBottom ? S(H_COMPACT - MINI_H) : 0, S(MINI_W), S(MINI_H));
+        }
+
+        // Visible part of the window
+        private RectangleF ShapeRect()
+        {
+            if (mini <= 0f) return new RectangleF(0, 0, this.Width, this.Height);
+            RectangleF to = MiniRect();
+            return new RectangleF(Lerp(0, to.X, mini), Lerp(0, to.Y, mini), Lerp(this.Width, to.Width, mini), Lerp(this.Height, to.Height, mini));
+        }
+
+        private bool PointerInside()
+        {
+            Point p = Cursor.Position;
+            return ShapeRect().Contains(p.X - this.Left, p.Y - this.Top);
+        }
+
+        private void InitMiniView()
+        {
+            miniTimer = new Timer();
+            miniTimer.Interval = 10;
+            miniTimer.Tick += delegate
+            {
+                float t = (float)Math.Min(1.0, (DateTime.UtcNow - miniStartUtc).TotalMilliseconds / miniDurationMs);
+                if (!this.Visible) t = 1f;
+                float eased = miniTo == 0f
+                    ? 1f - (float)Math.Pow(1f - t, 3)     // grows quickly and settles gently
+                    : t * t * (3f - 2f * t);
+                SetMini(t >= 1f ? miniTo : Lerp(miniFrom, miniTo, eased));
+                if (t >= 1f) miniTimer.Stop();
+            };
+            leaveTimer = new Timer();
+            leaveTimer.Interval = 200;
+            leaveTimer.Tick += delegate
+            {
+                if (!autoMini || !this.Visible || miniTo == 1f) { leaveTimer.Stop(); return; }
+                bool busy = isExpanded || openMenus > 0 || Control.MouseButtons != MouseButtons.None
+                    || !this.CanFocus || loginInProgress || updateInProgress; // CanFocus: false while a dialog is open
+                if (busy || PointerInside())
+                {
+                    awaySinceUtc = DateTime.UtcNow;
+                    return;
+                }
+                if ((DateTime.UtcNow - awaySinceUtc).TotalMilliseconds < LeaveDelayMs) return;
+                if (!HasCompleteLogin()) { awaySinceUtc = DateTime.UtcNow.AddSeconds(5); return; } // the login hint must stay visible
+                Rectangle wa = Screen.FromControl(this).WorkingArea;
+                if (mini == 0f)
+                {
+                    miniRight = this.Left + this.Width / 2 > wa.Left + wa.Width / 2;
+                    miniBottom = this.Top + this.Height / 2 > wa.Top + wa.Height / 2;
+                }
+                AnimateMini(1f, 380);
+                leaveTimer.Stop();
+            };
+        }
+
+        // Counts the time without the mouse from now on
+        private void WatchPointer(int extraMs)
+        {
+            if (leaveTimer == null || !autoMini) return;
+            awaySinceUtc = DateTime.UtcNow.AddMilliseconds(extraMs);
+            leaveTimer.Start();
+        }
+
+        private void AnimateMini(float target, int fullDurationMs)
+        {
+            miniFrom = mini;
+            miniTo = target;
+            miniDurationMs = Math.Max(60, (int)(fullDurationMs * Math.Abs(target - mini)));
+            miniStartUtc = DateTime.UtcNow;
+            miniTimer.Start();
+        }
+
+        // Full view at once, for everything that needs the normal layout
+        private void ShowFullView()
+        {
+            if (miniTimer == null) return;
+            miniTimer.Stop();
+            miniTo = 0f;
+            if (mini != 0f) SetMini(0f);
+            WatchPointer(1500);
+        }
+
+        private void SetMini(float value)
+        {
+            mini = value;
+            RectangleF to = MiniRect();
+            headerPanel.SuspendLayout();
+            MoveHeaderControl(picArt, to, 8, 8, 40, 40);
+            MoveHeaderControl(lblTrack, to, 57, 6, MINI_W - 69, 22);
+            MoveHeaderControl(lblArtist, to, 57, 26, MINI_W - 69, 18);
+
+            // Buttons are gone in the first third of the way, before cover and text pass over them
+            float alpha = Math.Max(0f, 1f - mini * 3f);
+            foreach (Control c in headerPanel.Controls)
+            {
+                if (c == picArt || c == lblTrack || c == lblArtist) continue;
+                ModernButton b = c as ModernButton;
+                ModernSlider sl = c as ModernSlider;
+                if (b != null) b.Alpha = alpha;
+                else if (sl != null) sl.Alpha = alpha;
+                else c.ForeColor = GdiHelpers.Mix(bgMain, textDim, alpha);
+                bool show = alpha > 0f;
+                if (c.Visible != show) c.Visible = show;
+            }
+            headerPanel.ResumeLayout(false);
+            ApplyRoundedRegion();
+            headerPanel.Invalidate(true);
+            this.Update();
+        }
+
+        private void MoveHeaderControl(Control c, RectangleF to, int x, int y, int w, int h)
+        {
+            Rectangle r = baseBounds[c];
+            c.Bounds = new Rectangle(
+                (int)Math.Round(Lerp(S(r.X), to.X + S(x), mini)), (int)Math.Round(Lerp(S(r.Y), to.Y + S(y), mini)),
+                (int)Math.Round(Lerp(S(r.Width), S(w), mini)), (int)Math.Round(Lerp(S(r.Height), S(h), mini)));
+        }
+
+        private RectangleF MiniProgressRect()
+        {
+            RectangleF to = MiniRect();
+            return new RectangleF(to.X + S(60), to.Y + S(47), S(MINI_W - 74), 3f * GdiHelpers.UiScale);
+        }
+
+        private void DrawMiniProgress(Graphics g)
+        {
+            float alpha = Math.Max(0f, mini * 2f - 1f);
+            if (alpha <= 0f) return;
+            RectangleF r = MiniProgressRect();
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (SolidBrush br = new SolidBrush(GdiHelpers.Fade(Color.FromArgb(58, 63, 60), alpha)))
+            using (GraphicsPath gp = GdiHelpers.CreatePill(r.X, r.Y, r.Width, r.Height)) g.FillPath(br, gp);
+            float done = r.Width * Math.Max(0f, Math.Min(1f, seekSlider.Value));
+            if (done <= r.Height) return;
+            using (SolidBrush br = new SolidBrush(GdiHelpers.Fade(currentAccent, alpha)))
+            using (GraphicsPath gp = GdiHelpers.CreatePill(r.X, r.Y, done, r.Height)) g.FillPath(br, gp);
+        }
+
+        private void SetProgress(float value)
+        {
+            seekSlider.SetValue(value);
+            if (mini <= 0f) return;
+            RectangleF r = MiniProgressRect();
+            r.Inflate(2f, 2f);
+            headerPanel.Invalidate(Rectangle.Ceiling(r));
+        }
+
         private float savedUiScale = 1f;
 
         private void LoadWindowPosition()
@@ -2570,6 +2763,7 @@ namespace SpotifyOverlay
                 {
                     string[] parts = File.ReadAllText(settingsPath).Trim().Split(',');
                     // Format: x,y[,autoplay,albumColors[,size,hotkey;hotkey;...]] (v1.3.0, v1.4.0)
+                    if (parts.Length >= 7) autoMini = parts[6].Trim() != "0"; // v1.6.0
                     if (parts.Length >= 6)
                     {
                         int percent;
@@ -2620,7 +2814,8 @@ namespace SpotifyOverlay
             try
             {
                 File.WriteAllText(settingsPath, this.Left + "," + this.Top + "," + (isAutoplay ? "1" : "0") + "," + (dynamicAlbumTheme ? "1" : "0")
-                    + "," + (int)Math.Round(GdiHelpers.UiScale * 100) + "," + string.Join(";", Array.ConvertAll<int, string>(hotkeys, Convert.ToString)));
+                    + "," + (int)Math.Round(GdiHelpers.UiScale * 100) + "," + string.Join(";", Array.ConvertAll<int, string>(hotkeys, Convert.ToString))
+                    + "," + (autoMini ? "1" : "0"));
             }
             catch { }
         }
@@ -2628,7 +2823,7 @@ namespace SpotifyOverlay
         private void ApplyRoundedRegion()
         {
             Region oldRegion = this.Region;
-            using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(0, 0, this.Width, this.Height), 16f * GdiHelpers.UiScale))
+            using (GraphicsPath path = GdiHelpers.CreateRoundRect(ShapeRect(), 16f * GdiHelpers.UiScale))
             {
                 this.Region = new Region(path);
             }
@@ -2638,7 +2833,8 @@ namespace SpotifyOverlay
         private void OverlayForm_Paint(object sender, PaintEventArgs e)
         {
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(0.5f, 0.5f, this.Width - 1f, this.Height - 1f), 16f * GdiHelpers.UiScale))
+            RectangleF shape = ShapeRect();
+            using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(shape.X + 0.5f, shape.Y + 0.5f, shape.Width - 1f, shape.Height - 1f), 16f * GdiHelpers.UiScale))
             using (Pen p = new Pen(borderOuter, 1f))
             {
                 e.Graphics.DrawPath(p, path);
@@ -2664,6 +2860,7 @@ namespace SpotifyOverlay
                     e.Graphics.FillRectangle(glow, 0, 0, headerPanel.Width, headerPanel.Height);
                 }
                 if (fadeTimer.Enabled) DrawSongWave(e.Graphics);
+                if (mini > 0f) DrawMiniProgress(e.Graphics);
             };
 
             // Row 1: Anti-Aliased Rounded Album Art + Title/Artist + Action buttons
@@ -3305,8 +3502,9 @@ namespace SpotifyOverlay
         private void DrawSongWave(Graphics g)
         {
             float eased = 1f - (1f - fadeProgress) * (1f - fadeProgress);
-            float band = headerPanel.Width * 0.45f;
-            float x = -band + eased * (headerPanel.Width + band);
+            RectangleF shape = ShapeRect();
+            float band = shape.Width * 0.45f;
+            float x = shape.X - band + eased * (shape.Width + band);
             int alpha = (int)(120 * Math.Sin(Math.PI * fadeProgress));
             if (alpha < 3) return;
             Color light = GdiHelpers.ShiftLightness(fadeTo, 0.08f);
@@ -3503,6 +3701,7 @@ namespace SpotifyOverlay
 
         private void ToggleDrawer()
         {
+            ShowFullView();
             isExpanded = !isExpanded;
             if (!isExpanded && activeTab == "pick") RestoreViewBeforePicker();
             this.SuspendLayout();
@@ -3589,6 +3788,7 @@ namespace SpotifyOverlay
         {
             viewGeneration++;
             showingRecentSearches = false;
+            SortPlaylists(cachedPlaylists);
             PopulateList(cachedPlaylists, "Deine Playlists (" + cachedPlaylists.Count + ")", false, "Keine Playlists gefunden");
         }
 
@@ -4517,7 +4717,7 @@ namespace SpotifyOverlay
         // Loads a paged list into the drawer: the first page appears at once, the rest is appended.
         // urls are alternatives for the same list; the next one is tried when Spotify refuses the first.
         private void LoadListAsync(string[] urls, int pageSize, int maxItems, string loadingHeader, string loadingText, bool showBack,
-            Func<object, int, MediaItem> parse, Func<int, string> header, string emptyText, MediaItem fallbackItem, Action<List<MediaItem>> cache)
+            Func<object, int, MediaItem> parse, Func<int, string> header, string emptyText, MediaItem fallbackItem, Action<List<MediaItem>> cache, bool sortPlaylists = false)
         {
             int gen = ++viewGeneration;
             listLoading = true;
@@ -4548,7 +4748,7 @@ namespace SpotifyOverlay
                             int count = all.Count;
                             SafeUi(delegate
                             {
-                                if (gen != viewGeneration) return;
+                                if (gen != viewGeneration || sortPlaylists) return; // sorted lists appear once complete
                                 if (offset == 0)
                                 {
                                     PopulateList(page, header(count), showBack, loadingText);
@@ -4579,6 +4779,11 @@ namespace SpotifyOverlay
                     if (gen != viewGeneration) return;
                     listLoading = false;
                     if (!failed && cache != null) cache(all);
+                    if (sortPlaylists && all.Count > 0)
+                    {
+                        SortPlaylists(all);
+                        PopulateList(all, header(all.Count), showBack, "");
+                    }
                     if (all.Count > 0)
                     {
                         lblDrawerInfo.Text = header(all.Count) + (failed ? " – nicht vollständig geladen" : "");
@@ -4606,6 +4811,7 @@ namespace SpotifyOverlay
             mi.Title = SafeStr(pl, "name");
             mi.PlaylistId = SafeStr(pl, "id");
             mi.ContextUri = SafeStr(pl, "uri");
+            mi.SnapshotId = SafeStr(pl, "snapshot_id");
             mi.IsCollaborative = SafeStr(pl, "collaborative") == "True";
             Dictionary<string, object> owner = pl.ContainsKey("owner") ? pl["owner"] as Dictionary<string, object> : null;
             mi.OwnerId = SafeStr(owner, "id");
@@ -4627,10 +4833,14 @@ namespace SpotifyOverlay
         {
             LoadListAsync(new string[] { "https://api.spotify.com/v1/me/playlists" }, 50, 1000,
                 "Lade Playlists...", "Lade Playlists...", false,
-                delegate(object entry, int index) { return ParsePlaylist(entry); },
+                delegate(object entry, int index)
+                {
+                    if (index == 0) LoadRecentlyPlayedPlaylists();
+                    return ParsePlaylist(entry);
+                },
                 delegate(int n) { return "Deine Playlists (" + n + ")"; },
                 "Keine Playlists gefunden", null,
-                delegate(List<MediaItem> list) { cachedPlaylists = list; playlistsLoadedUtc = DateTime.UtcNow; });
+                delegate(List<MediaItem> list) { NotePlaylistChanges(list); cachedPlaylists = list; playlistsLoadedUtc = DateTime.UtcNow; }, true);
         }
 
         private void LoadPlaylistTracksAsync(MediaItem playlist)
@@ -4792,6 +5002,7 @@ namespace SpotifyOverlay
                     Dictionary<string, object> context = root.ContainsKey("context") ? root["context"] as Dictionary<string, object> : null;
                     string contextType = SafeStr(context, "type");
                     playingContextUri = contextType == "playlist" || contextType == "album" ? SafeStr(context, "uri") : null;
+                    if (playing && contextType == "playlist") MarkPlaylistUsed(playingContextUri, DateTime.UtcNow, null);
                     Dictionary<string, object> actions = root.ContainsKey("actions") ? root["actions"] as Dictionary<string, object> : null;
                     Dictionary<string, object> forbidden = actions != null && actions.ContainsKey("disallows") ? actions["disallows"] as Dictionary<string, object> : null;
                     repeatBlocked = SafeStr(forbidden, "toggling_repeat_context") == "True";
@@ -4962,7 +5173,7 @@ namespace SpotifyOverlay
                         }
 
                         float pct = durMs > 0 ? Math.Min(1f, Math.Max(0f, (float)progMs / durMs)) : 0f;
-                        seekSlider.SetValue(pct);
+                        SetProgress(pct);
 
                         if (loadedArt != null)
                         {
@@ -5309,6 +5520,7 @@ namespace SpotifyOverlay
             {
                 viewGeneration++;
                 List<MediaItem> own = new List<MediaItem>();
+                SortPlaylists(cachedPlaylists);
                 for (int i = 0; i < cachedPlaylists.Count; i++)
                 {
                     if (CanEditPlaylist(cachedPlaylists[i])) own.Add(cachedPlaylists[i]);
@@ -5326,13 +5538,14 @@ namespace SpotifyOverlay
                     {
                         userId = SafeStr(NewSerializer().Deserialize<Dictionary<string, object>>(ApiRequestPatient("GET", "https://api.spotify.com/v1/me", null)), "id");
                     }
+                    if (index == 0) LoadRecentlyPlayedPlaylists();
                     MediaItem mi = ParsePlaylist(entry);
                     if (mi != null) every.Add(mi);
                     return mi != null && CanEditPlaylist(mi) ? mi : null;
                 },
                 delegate(int n) { return header; },
                 "Keine eigene Playlist gefunden", null,
-                delegate(List<MediaItem> own) { cachedPlaylists = every; playlistsLoadedUtc = DateTime.UtcNow; });
+                delegate(List<MediaItem> own) { NotePlaylistChanges(every); cachedPlaylists = every; playlistsLoadedUtc = DateTime.UtcNow; }, true);
         }
 
         // Spotify allows changes to own and collaborative playlists only
@@ -5355,6 +5568,7 @@ namespace SpotifyOverlay
                 // Closed: do not load anything, the tab is filled when it is opened
                 viewGeneration++;
                 activeTab = pickFromTab == "queue" ? "queue" : "playlists";
+                SortPlaylists(cachedPlaylists);
                 PopulateList(cachedPlaylists, "Deine Playlists (" + cachedPlaylists.Count + ")", false, "Keine Playlists gefunden");
                 UpdateTabStyles();
                 return;
@@ -5373,10 +5587,203 @@ namespace SpotifyOverlay
             {
                 Dictionary<string, object> body = new Dictionary<string, object>();
                 body["uris"] = new string[] { uri };
-                ApiRequestPatient("POST", "https://api.spotify.com/v1/playlists/" + Uri.EscapeDataString(pl.PlaylistId) + "/items", NewSerializer().Serialize(body));
+                string answer = ApiRequestPatient("POST", "https://api.spotify.com/v1/playlists/" + Uri.EscapeDataString(pl.PlaylistId) + "/items", NewSerializer().Serialize(body));
+                string snapshot = answer == "" ? "" : SafeStr(NewSerializer().Deserialize<Dictionary<string, object>>(answer), "snapshot_id");
+                MarkPlaylistUsed(pl.ContextUri, DateTime.UtcNow, snapshot);
                 playlistsLoadedUtc = DateTime.MinValue; // song count changed
             });
         }
+        // --- Order of the playlists: last played or last changed first ---
+        // Spotify does not send these times with the list, so the app keeps its own small file: playlists it sees
+        // playing, the ones in the listening history (covers the phone), songs added here, and own playlists whose
+        // version changed. For own playlists it asks once when the newest song was added.
+        private sealed class PlaylistUsage
+        {
+            public DateTime UsedUtc = DateTime.MinValue;
+            public string Snapshot = "";
+        }
+
+        private readonly Dictionary<string, PlaylistUsage> playlistUsage = new Dictionary<string, PlaylistUsage>(); // lock on itself
+        private readonly string playlistUsagePath;
+        private string lastMarkedPlaylist = "";
+
+        private void LoadPlaylistUsage()
+        {
+            try
+            {
+                if (!File.Exists(playlistUsagePath)) return;
+                foreach (string line in File.ReadAllLines(playlistUsagePath, Encoding.UTF8))
+                {
+                    string[] parts = line.Split('|');
+                    long ticks;
+                    if (parts.Length != 3 || !long.TryParse(parts[1], out ticks) || ticks < 0 || ticks > DateTime.MaxValue.Ticks) continue;
+                    PlaylistUsage u = new PlaylistUsage();
+                    u.UsedUtc = new DateTime(ticks, DateTimeKind.Utc);
+                    u.Snapshot = parts[2];
+                    playlistUsage[parts[0]] = u;
+                }
+            }
+            catch (Exception ex) { DebugLog("Playlist order not read: " + ex.Message); }
+        }
+
+        private void SavePlaylistUsage() // call with the lock held
+        {
+            try
+            {
+                List<string> lines = new List<string>();
+                foreach (KeyValuePair<string, PlaylistUsage> kv in playlistUsage) lines.Add(kv.Key + "|" + kv.Value.UsedUtc.Ticks + "|" + kv.Value.Snapshot);
+                File.WriteAllLines(playlistUsagePath, lines.ToArray(), Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        private PlaylistUsage UsageOf(string uri) // call with the lock held
+        {
+            PlaylistUsage u;
+            if (!playlistUsage.TryGetValue(uri, out u)) playlistUsage[uri] = u = new PlaylistUsage();
+            return u;
+        }
+
+        private void MarkPlaylistUsed(string uri, DateTime whenUtc, string snapshot)
+        {
+            if (string.IsNullOrEmpty(uri)) return;
+            lock (playlistUsage)
+            {
+                PlaylistUsage u = UsageOf(uri);
+                bool save = uri != lastMarkedPlaylist || !string.IsNullOrEmpty(snapshot) || (whenUtc - u.UsedUtc).TotalMinutes > 5;
+                if (!save) return; // the player reports the same playlist every few seconds
+                lastMarkedPlaylist = uri;
+                if (whenUtc > u.UsedUtc) u.UsedUtc = whenUtc;
+                if (!string.IsNullOrEmpty(snapshot)) u.Snapshot = snapshot;
+                SavePlaylistUsage();
+            }
+        }
+
+        // Runs in the background while the playlists load
+        private void LoadRecentlyPlayedPlaylists()
+        {
+            try
+            {
+                string json = ApiRequest("GET", "https://api.spotify.com/v1/me/player/recently-played?limit=50", null);
+                if (string.IsNullOrEmpty(json)) return;
+                Dictionary<string, object> root = NewSerializer().Deserialize<Dictionary<string, object>>(json);
+                IList plays = root != null && root.ContainsKey("items") ? root["items"] as IList : null;
+                if (plays == null) return;
+                lock (playlistUsage)
+                {
+                    foreach (object o in plays)
+                    {
+                        Dictionary<string, object> play = o as Dictionary<string, object>;
+                        Dictionary<string, object> ctx = play != null && play.ContainsKey("context") ? play["context"] as Dictionary<string, object> : null;
+                        if (SafeStr(ctx, "type") != "playlist") continue;
+                        DateTime at;
+                        if (!ParseUtc(SafeStr(play, "played_at"), out at)) continue;
+                        PlaylistUsage u = UsageOf(SafeStr(ctx, "uri"));
+                        if (at > u.UsedUtc) u.UsedUtc = at;
+                    }
+                    SavePlaylistUsage();
+                }
+            }
+            catch (Exception ex) { DebugLog("Listening history not available for the playlist order: " + ex.Message); }
+        }
+
+        // Remembers the place Spotify gave each playlist and notices own ones that changed since the last look
+        private void NotePlaylistChanges(List<MediaItem> list)
+        {
+            lock (playlistUsage)
+            {
+                for (int i = 0; i < list.Count; i++)
+                {
+                    MediaItem pl = list[i];
+                    pl.ListOrder = i;
+                    // Spotify rewrites its own mixes all the time, so only own playlists count
+                    if (userId == "" || pl.OwnerId != userId || string.IsNullOrEmpty(pl.SnapshotId)) continue;
+                    PlaylistUsage u = UsageOf(pl.ContextUri);
+                    if (u.Snapshot != "" && u.Snapshot != pl.SnapshotId) u.UsedUtc = DateTime.UtcNow;
+                    u.Snapshot = pl.SnapshotId;
+                }
+                SavePlaylistUsage();
+            }
+            ReadLastAddedOnce(list);
+        }
+
+        private bool readingLastAdded = false;
+
+        private void ReadLastAddedOnce(List<MediaItem> list)
+        {
+            if (readingLastAdded) return;
+            List<MediaItem> open = new List<MediaItem>();
+            lock (playlistUsage)
+            {
+                foreach (MediaItem pl in list)
+                {
+                    if (userId != "" && pl.OwnerId == userId && UsageOf(pl.ContextUri).UsedUtc == DateTime.MinValue) open.Add(pl);
+                }
+            }
+            if (open.Count == 0) return;
+            readingLastAdded = true;
+            Task.Run(delegate
+            {
+                try
+                {
+                    foreach (MediaItem pl in open)
+                    {
+                        int total;
+                        int.TryParse((pl.Duration ?? "").Split(' ')[0], out total);
+                        DateTime at = new DateTime(1, DateTimeKind.Utc); // empty: known, but old
+                        if (total > 0)
+                        {
+                            // New songs go to the end of a playlist
+                            string json = ApiRequestPatient("GET", "https://api.spotify.com/v1/playlists/" + Uri.EscapeDataString(pl.PlaylistId)
+                                + "/items?limit=1&fields=items(added_at)&offset=" + (total - 1), null);
+                            Dictionary<string, object> root = json == "" ? null : NewSerializer().Deserialize<Dictionary<string, object>>(json);
+                            IList songs = root != null && root.ContainsKey("items") ? root["items"] as IList : null;
+                            DateTime parsed;
+                            if (songs != null && songs.Count > 0 && ParseUtc(SafeStr(songs[0] as Dictionary<string, object>, "added_at"), out parsed)) at = parsed;
+                        }
+                        lock (playlistUsage)
+                        {
+                            PlaylistUsage u = UsageOf(pl.ContextUri);
+                            if (at > u.UsedUtc) u.UsedUtc = at;
+                        }
+                        System.Threading.Thread.Sleep(300); // stay clear of the rate limit
+                    }
+                }
+                catch (Exception ex) { DebugLog("Playlist times not complete, continues next time: " + ex.Message); }
+                lock (playlistUsage) SavePlaylistUsage();
+                SafeUi(delegate
+                {
+                    readingLastAdded = false;
+                    // Show the order right away, unless the person is already further down in the list
+                    if (activeTab == "playlists" && !backShown && !listLoading && trackList.ScrollPosition < 1f) ShowPlaylistsList();
+                });
+            });
+        }
+
+        private static bool ParseUtc(string s, out DateTime utc)
+        {
+            return DateTime.TryParse(s, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out utc);
+        }
+
+        private void SortPlaylists(List<MediaItem> list)
+        {
+            lock (playlistUsage)
+            {
+                Dictionary<MediaItem, DateTime> used = new Dictionary<MediaItem, DateTime>();
+                for (int i = 0; i < list.Count; i++)
+                {
+                    PlaylistUsage u;
+                    used[list[i]] = playlistUsage.TryGetValue(list[i].ContextUri, out u) ? u.UsedUtc : DateTime.MinValue;
+                }
+                list.Sort(delegate(MediaItem a, MediaItem b)
+                {
+                    int c = used[b].CompareTo(used[a]);
+                    return c != 0 ? c : a.ListOrder.CompareTo(b.ListOrder);
+                });
+            }
+        }
+
         // --- Queue ---
         private void AddToQueue(MediaItem item)
         {
@@ -5621,6 +6028,7 @@ namespace SpotifyOverlay
 
         private void ApplyUiSize(float scale)
         {
+            ShowFullView();
             Font[] old = CurrentFonts();
             GdiHelpers.UiScale = scale;
             CreateFonts();
@@ -5893,11 +6301,15 @@ namespace SpotifyOverlay
         // --- Menus ---
         private static string MenuText(string s) { return (s ?? "").Replace("&", "&&"); }
 
+        private static int openMenus = 0;
+
         private static ContextMenuStrip NewMenu(bool disposeOnClose)
         {
             ContextMenuStrip m = new ContextMenuStrip();
             m.Renderer = new DarkMenuRenderer();
             m.BackColor = Color.FromArgb(24, 27, 26);
+            m.Opened += delegate { openMenus++; };
+            m.Closed += delegate { openMenus--; };
             if (disposeOnClose)
             {
                 // The click handler runs after Closed, so dispose a moment later
@@ -5954,6 +6366,14 @@ namespace SpotifyOverlay
             ToolStripMenuItem autostart = new ToolStripMenuItem("Mit Windows starten");
             autostart.Click += delegate { SetAutostart(!IsAutostartOn()); };
             menu.Items.Add(autostart);
+            ToolStripMenuItem small = new ToolStripMenuItem("Verkleinern ohne Maus");
+            small.Click += delegate
+            {
+                autoMini = !autoMini;
+                SaveSettings();
+                ShowFullView();
+            };
+            menu.Items.Add(small);
             menuDynamicColors = new ToolStripMenuItem("Album-Farben (Dynamisch)");
             menuDynamicColors.Checked = dynamicAlbumTheme;
             menuDynamicColors.CheckOnClick = true;
@@ -5982,6 +6402,7 @@ namespace SpotifyOverlay
             {
                 for (int i = 0; i < UiSizes.Length; i++) ((ToolStripMenuItem)size.DropDownItems[i]).Checked = UiSizes[i] == GdiHelpers.UiScale;
                 autostart.Checked = IsAutostartOn();
+                small.Checked = autoMini;
                 loudness.Checked = IsNormalizationOn();
             };
 
@@ -6975,6 +7396,8 @@ namespace SpotifyOverlay
                 if (pollTimer != null) { pollTimer.Stop(); pollTimer.Dispose(); pollTimer = null; }
                 if (trayIcon != null) { trayIcon.Visible = false; trayIcon.Dispose(); trayIcon = null; }
                 fadeTimer.Dispose();
+            if (miniTimer != null) miniTimer.Dispose();
+            if (leaveTimer != null) leaveTimer.Dispose();
                 if (mainMenu != null) { mainMenu.Dispose(); mainMenu = null; }
                 if (tip != null) { tip.Dispose(); tip = null; }
                 if (fontTrack != null) fontTrack.Dispose();

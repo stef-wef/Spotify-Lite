@@ -2,6 +2,7 @@ cache/
 *token*.json
 credentials.json
 recent_searches.txt
+playlist_usage.txt
 overlay_settings.txt
 *.bak
 *.log

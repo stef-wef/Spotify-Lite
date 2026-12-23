@@ -1,4 +1,4 @@
-Spotify Lite v1.5.1 - Ultra-leichter Musikplayer (~35 MB RAM)
+Spotify Lite v1.6.0 - Ultra-leichter Musikplayer (~35 MB RAM)
 =============================================================
 
 SO EINFACH GEHT'S (3 SCHRITTE):
@@ -15,6 +15,8 @@ WICHTIGE HINWEISE:
 - Ein-/Ausblenden beim Zocken: Alt + M
 - Rechtsklick auf einen Song: als Naechstes abspielen, zu Playlist
   oder Lieblingssongs hinzufuegen.
+- Ohne Maus schrumpft das Overlay, beim Darueberfahren wird es wieder
+  gross. Abschalten: drei Punkte -> "Verkleinern ohne Maus".
 - Plus im Overlay: laufenden Song direkt in eine Playlist legen.
 - Drei Punkte im Overlay: Groesse, Tastenkuerzel, Start mit Windows.
 - Sleep-Timer: Rechtsklick aufs Symbol neben der Uhr.
