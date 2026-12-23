@@ -1,4 +1,4 @@
-# Builds the release: compiles the overlay, packs release\Spotify_Lite_fuer_Freunde.zip and writes
+# Builds the release: compiles the overlay, packs release\Spotify_Lite.zip and writes
 # version.json with the matching SHA-256. The version comes from AppVersion in src\Overlay.cs.
 # spotify_player.exe is taken from the existing release ZIP unless -PlayerExe is given.
 param([string]$PlayerExe = '', [string]$Notes = '')
@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $root = $PSScriptRoot
-$zip = Join-Path $root 'release\Spotify_Lite_fuer_Freunde.zip'
+$zip = Join-Path $root 'release\Spotify_Lite.zip'
 $enc = New-Object Text.UTF8Encoding($false)
 
 & (Join-Path $root 'build.bat')
@@ -46,7 +46,7 @@ $manifestPath = Join-Path $root 'version.json'
 if (-not $Notes) { $Notes = ([IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json).notes }
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
 $manifest = "{`n  `"version`": `"$version`",`n" +
-    "  `"zip_url`": `"https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite_fuer_Freunde.zip?v=$version`",`n" +
+    "  `"zip_url`": `"https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip?v=$version`",`n" +
     "  `"sha256`": `"$hash`",`n  `"notes`": $($Notes | ConvertTo-Json)`n}`n"
 [IO.File]::WriteAllText($manifestPath, $manifest, $enc)
 Write-Output "Release v$version gepackt: $hash"

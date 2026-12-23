@@ -1,6 +1,6 @@
 {
   "version": "1.3.0",
-  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite_fuer_Freunde.zip?v=1.3.0",
+  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip?v=1.3.0",
   "sha256": "b06c8728d8e2f3ab2212edb372d880f0c04a0115714b5fcb4fd5bc3b7ecd4289",
   "notes": "Playlists, Lieblingssongs und Suche laden vollständig und nutzen die neue Spotify-Schnittstelle. Ähnliche Songs mischen sich nicht mehr in deine nächste Auswahl. Keine falschen Audio-Warnungen beim schnellen Skippen. Login kann neu gestartet werden, Konto wechseln fragt wirklich nach dem Konto. Updates werden geprüft und die App startet danach immer wieder. Autoplay und Album-Farben bleiben gespeichert."
 }
