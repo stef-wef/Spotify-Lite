@@ -1,6 +1,6 @@
 {
-  "version": "1.4.0",
-  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip?v=1.4.0",
-  "sha256": "59d6cd762c7807852c8e29e3591e843b191062187051d41a13b8daefbbd432ea",
-  "notes": "Neu: Herz für Lieblingssongs, Songs zu Playlists hinzufügen (Rechtsklick), Warteschlange, Als Nächstes abspielen, Repeat, Wiedergabegerät wählen, Sleep-Timer, drei Grössen, eigene Tastenkürzel und Start mit Windows. Weicher Farbübergang beim Songwechsel."
+  "version": "1.5.0",
+  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip?v=1.5.0",
+  "sha256": "562cb92a3a265f6b751162ec6a38eced7af5d6c65560e8b7a72376a31efde3a9",
+  "notes": "Aufgeräumtes Menü, Plus neben dem Herz zum Hinzufügen in eine Playlist, Warteschlange oben im Overlay, Pfeil zum Ausklappen und Suchverlauf direkt beim Klick ins Suchfeld."
 }
