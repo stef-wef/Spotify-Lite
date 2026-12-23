@@ -1,0 +1,3930 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+using System.IO;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+namespace SpotifyOverlay
+{
+    static class Program
+    {
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        internal static extern uint RegisterWindowMessage(string lpString);
+
+        [DllImport("user32.dll")]
+        internal static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+        internal static readonly uint WM_SHOW_EXISTING = RegisterWindowMessage("WM_SPOTIFY_LITE_SHOW_EXISTING");
+
+        [STAThread]
+        static void Main()
+        {
+            try { SetProcessDPIAware(); } catch { }
+            ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // TLS 1.2
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+
+            bool createdNew;
+            using (System.Threading.Mutex mutex = new System.Threading.Mutex(true, "Local\\SpotifyLiteOverlay_SingleInstance", out createdNew))
+            {
+                if (!createdNew)
+                {
+                    PostMessage((IntPtr)0xFFFF, WM_SHOW_EXISTING, IntPtr.Zero, IntPtr.Zero);
+                    return;
+                }
+                Application.Run(new OverlayForm());
+            }
+        }
+    }
+
+    internal static class GdiHelpers
+    {
+        public static GraphicsPath CreateRoundRect(RectangleF r, float radius)
+        {
+            GraphicsPath p = new GraphicsPath();
+            float d = radius * 2f;
+            if (d > r.Width) d = r.Width;
+            if (d > r.Height) d = r.Height;
+            if (d <= 0.5f)
+            {
+                p.AddRectangle(r);
+                return p;
+            }
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        public static GraphicsPath CreatePill(float x, float y, float w, float h)
+        {
+            GraphicsPath p = new GraphicsPath();
+            if (w <= 0.5f || h <= 0.5f)
+            {
+                p.AddRectangle(new RectangleF(x, y, Math.Max(0.5f, w), Math.Max(0.5f, h)));
+                return p;
+            }
+            if (w >= h)
+            {
+                float d = h;
+                p.AddArc(x, y, d, d, 90, 180);
+                p.AddArc(x + w - d, y, d, d, 270, 180);
+            }
+            else
+            {
+                float d = w;
+                p.AddArc(x, y, d, d, 180, 180);
+                p.AddArc(x, y + h - d, d, d, 0, 180);
+            }
+            p.CloseFigure();
+            return p;
+        }
+
+        public static Color Mix(Color a, Color b, float t)
+        {
+            if (t < 0f) t = 0f;
+            if (t > 1f) t = 1f;
+            int r = (int)Math.Round(a.R + (b.R - a.R) * t);
+            int g = (int)Math.Round(a.G + (b.G - a.G) * t);
+            int bl = (int)Math.Round(a.B + (b.B - a.B) * t);
+            return Color.FromArgb(r, g, bl);
+        }
+
+        public static Color ContrastingForeground(Color c)
+        {
+            double luma = 0.299 * c.R + 0.587 * c.G + 0.114 * c.B;
+            return luma > 145.0 ? Color.FromArgb(12, 16, 14) : Color.White;
+        }
+
+        public static Color ShiftLightness(Color c, float delta)
+        {
+            float h, s, l;
+            RgbToHsl(c, out h, out s, out l);
+            l = Math.Max(0.05f, Math.Min(0.95f, l + delta));
+            return HslToRgb(h, s, l);
+        }
+
+        public static Color ExtractAccentColor(Bitmap bmp)
+        {
+            Color fallback = Color.FromArgb(29, 185, 84);
+            if (bmp == null) return fallback;
+
+            try
+            {
+                int w = bmp.Width;
+                int h = bmp.Height;
+                float bestScore = -1f;
+                float bestH = 0f, bestS = 0f, bestL = 0f;
+
+                // Bucket by hue (24 bins) weighted by vibrancy so dominant vibrant tone wins over single noisy pixels
+                float[] binWeight = new float[24];
+                float[] binSumS = new float[24];
+                float[] binSumL = new float[24];
+                float[] binSumH = new float[24];
+
+                int step = Math.Max(1, Math.Min(w, h) / 24);
+                for (int y = 0; y < h; y += step)
+                {
+                    for (int x = 0; x < w; x += step)
+                    {
+                        Color px = bmp.GetPixel(x, y);
+                        float ch, cs, cl;
+                        RgbToHsl(px, out ch, out cs, out cl);
+                        if (cl < 0.14f || cl > 0.88f || cs < 0.18f) continue;
+
+                        float score = cs * (1f - Math.Abs(cl - 0.52f) * 1.4f);
+                        if (score <= 0f) continue;
+
+                        int bin = (int)Math.Floor(ch / 15f) % 24;
+                        if (bin < 0) bin = 0;
+                        binWeight[bin] += score;
+                        binSumS[bin] += cs * score;
+                        binSumL[bin] += cl * score;
+                        binSumH[bin] += ch * score;
+                    }
+                }
+
+                int bestBin = -1;
+                for (int i = 0; i < 24; i++)
+                {
+                    if (binWeight[i] > bestScore)
+                    {
+                        bestScore = binWeight[i];
+                        bestBin = i;
+                    }
+                }
+
+                if (bestBin < 0 || bestScore <= 0.15f) return fallback;
+
+                bestH = binSumH[bestBin] / bestScore;
+                bestS = binSumS[bestBin] / bestScore;
+                bestL = binSumL[bestBin] / bestScore;
+
+                bestS = Math.Max(0.55f, Math.Min(0.90f, bestS));
+                bestL = Math.Max(0.46f, Math.Min(0.60f, bestL));
+                return HslToRgb(bestH, bestS, bestL);
+            }
+            catch
+            {
+                return fallback;
+            }
+        }
+
+        private static void RgbToHsl(Color c, out float h, out float s, out float l)
+        {
+            float r = c.R / 255f;
+            float g = c.G / 255f;
+            float b = c.B / 255f;
+            float max = Math.Max(r, Math.Max(g, b));
+            float min = Math.Min(r, Math.Min(g, b));
+            l = (max + min) / 2f;
+
+            if (Math.Abs(max - min) < 0.0001f)
+            {
+                h = 0f;
+                s = 0f;
+                return;
+            }
+
+            float d = max - min;
+            s = l > 0.5f ? d / (2f - max - min) : d / (max + min);
+
+            if (Math.Abs(max - r) < 0.0001f)
+                h = (g - b) / d + (g < b ? 6f : 0f);
+            else if (Math.Abs(max - g) < 0.0001f)
+                h = (b - r) / d + 2f;
+            else
+                h = (r - g) / d + 4f;
+
+            h *= 60f;
+        }
+
+        private static Color HslToRgb(float h, float s, float l)
+        {
+            if (s <= 0.0001f)
+            {
+                int gray = (int)Math.Round(l * 255f);
+                return Color.FromArgb(gray, gray, gray);
+            }
+            float q = l < 0.5f ? l * (1f + s) : l + s - l * s;
+            float p = 2f * l - q;
+            float hk = (h % 360f) / 360f;
+            if (hk < 0f) hk += 1f;
+            float r = HueToRgb(p, q, hk + 1f / 3f);
+            float g = HueToRgb(p, q, hk);
+            float b = HueToRgb(p, q, hk - 1f / 3f);
+            return Color.FromArgb(
+                Math.Max(0, Math.Min(255, (int)Math.Round(r * 255f))),
+                Math.Max(0, Math.Min(255, (int)Math.Round(g * 255f))),
+                Math.Max(0, Math.Min(255, (int)Math.Round(b * 255f))));
+        }
+
+        private static float HueToRgb(float p, float q, float t)
+        {
+            if (t < 0f) t += 1f;
+            if (t > 1f) t -= 1f;
+            if (t < 1f / 6f) return p + (q - p) * 6f * t;
+            if (t < 1f / 2f) return q;
+            if (t < 2f / 3f) return p + (q - p) * (2f / 3f - t) * 6f;
+            return p;
+        }
+    }
+
+    internal class MediaItem
+    {
+        public string Title;
+        public string Subtitle;
+        public string Duration;
+        public string Uri;
+        public string ContextUri;
+        public string PlaylistId;
+        public string ImageUrl;
+        public int TrackIndex;
+        public bool IsPlaylist;
+        public bool IsFromSearchOrLoose;
+        public bool IsRecentSearch;
+    }
+
+    internal class TrackClickEventArgs : EventArgs
+    {
+        public MediaItem Item;
+        public int Index;
+        public bool ClickedBadge;
+        public bool ClickedRightAction;
+
+        public TrackClickEventArgs(MediaItem item, int index, bool clickedBadge, bool clickedRightAction)
+        {
+            Item = item;
+            Index = index;
+            ClickedBadge = clickedBadge;
+            ClickedRightAction = clickedRightAction;
+        }
+    }
+
+    internal class BufferedPanel : Panel
+    {
+        public BufferedPanel()
+        {
+            this.SetStyle(
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.ResizeRedraw, true);
+        }
+    }
+
+    // --- Anti-Aliased Rounded Album Art Control ---
+    internal class RoundedAlbumArt : Control
+    {
+        private Image artImage;
+        private readonly Color bgSurface = Color.FromArgb(24, 27, 25);
+        public Color AccentColor = Color.FromArgb(29, 185, 84);
+        private readonly Color borderCol = Color.FromArgb(45, 255, 255, 255);
+
+        public RoundedAlbumArt()
+        {
+            this.SetStyle(
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.SupportsTransparentBackColor |
+                ControlStyles.ResizeRedraw, true);
+            this.BackColor = Color.Transparent;
+        }
+
+        public void SetImage(Image img)
+        {
+            Image old = artImage;
+            artImage = img;
+            if (old != null) old.Dispose();
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+            RectangleF rect = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
+            using (GraphicsPath gp = GdiHelpers.CreateRoundRect(rect, 9f))
+            {
+                GraphicsState st = g.Save();
+                g.SetClip(gp);
+
+                if (artImage != null)
+                {
+                    g.DrawImage(artImage, new RectangleF(0, 0, Width, Height));
+                }
+                else
+                {
+                    using (SolidBrush bg = new SolidBrush(bgSurface))
+                    {
+                        g.FillRectangle(bg, 0, 0, Width, Height);
+                    }
+                    using (SolidBrush b = new SolidBrush(AccentColor))
+                    {
+                        g.FillEllipse(b, 13, 13, 22, 22);
+                    }
+                    using (Pen p = new Pen(bgSurface, 2f))
+                    {
+                        p.StartCap = LineCap.Round;
+                        p.EndCap = LineCap.Round;
+                        g.DrawArc(p, 17, 19, 14, 7, 200, 140);
+                        g.DrawArc(p, 18.5f, 23.5f, 11, 5.5f, 200, 140);
+                    }
+                }
+
+                g.Restore(st);
+                using (Pen border = new Pen(borderCol, 1f))
+                {
+                    g.DrawPath(border, gp);
+                }
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && artImage != null)
+            {
+                artImage.Dispose();
+                artImage = null;
+            }
+            base.Dispose(disposing);
+        }
+    }
+
+    // --- Anti-Aliased Rounded Search Input Wrapper ---
+    internal class RoundedSearchBox : Panel
+    {
+        public bool IsFocused = false;
+        public Color BorderFocus = Color.FromArgb(29, 185, 84);
+        private readonly Color fillCol = Color.FromArgb(27, 30, 29);
+        private readonly Color borderIdle = Color.FromArgb(44, 49, 46);
+        private readonly Color iconIdle = Color.FromArgb(124, 132, 128);
+
+        public RoundedSearchBox()
+        {
+            this.SetStyle(
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.SupportsTransparentBackColor |
+                ControlStyles.ResizeRedraw, true);
+            this.BackColor = Color.Transparent;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            RectangleF rect = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
+            using (GraphicsPath gp = GdiHelpers.CreateRoundRect(rect, 10f))
+            using (SolidBrush br = new SolidBrush(fillCol))
+            using (Pen pen = new Pen(IsFocused ? BorderFocus : borderIdle, 1f))
+            {
+                g.FillPath(br, gp);
+                g.DrawPath(pen, gp);
+            }
+
+            // Crisp mini vector magnifying glass on the left
+            Color ic = IsFocused ? BorderFocus : iconIdle;
+            using (Pen p = new Pen(ic, 1.5f))
+            {
+                p.StartCap = LineCap.Round;
+                p.EndCap = LineCap.Round;
+                g.DrawEllipse(p, 12f, 11f, 10f, 10f);
+                g.DrawLine(p, 20.5f, 19.5f, 24f, 23f);
+            }
+        }
+    }
+
+    // --- Sleek Custom-Drawn Flat Pill/Circle Icon Button ---
+    internal class ModernButton : Control
+    {
+        public string Glyph = "";
+        public Color BaseBack = Color.Transparent;
+        public Color HoverBack = Color.FromArgb(38, 42, 40);
+        public Color PressBack = Color.FromArgb(50, 55, 52);
+        public Color ActiveBack = Color.FromArgb(29, 185, 84);
+        public Color ActiveHoverBack = Color.FromArgb(36, 208, 96);
+        public Color ActivePressBack = Color.FromArgb(24, 158, 70);
+        public Color PrimaryBack = Color.FromArgb(29, 185, 84);
+        public Color PrimaryHoverBack = Color.FromArgb(36, 214, 98);
+        public Color PrimaryPressBack = Color.FromArgb(22, 155, 68);
+        public Color ForeNormal = Color.FromArgb(230, 236, 232);
+        public Color ForeHover = Color.Empty;
+        public Color ForeActive = Color.FromArgb(12, 16, 14);
+        public Color BorderNormal = Color.Empty;
+        public bool IsActive = false;
+        public bool IsCircle = false;
+        public bool IsPrimary = false;
+        public int CornerRadius = 8;
+        public Font GlyphFont;
+
+        private bool hovering = false;
+        private bool pressing = false;
+
+        public ModernButton()
+        {
+            this.SetStyle(
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.SupportsTransparentBackColor |
+                ControlStyles.ResizeRedraw, true);
+            this.BackColor = Color.Transparent;
+            this.Cursor = Cursors.Hand;
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { hovering = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hovering = false; pressing = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { pressing = true; Invalidate(); } base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { pressing = false; Invalidate(); base.OnMouseUp(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+            RectangleF rect = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
+            Color fill = BaseBack;
+
+            if (IsPrimary)
+            {
+                fill = pressing ? PrimaryPressBack
+                     : hovering ? PrimaryHoverBack
+                     : PrimaryBack;
+            }
+            else if (IsActive)
+            {
+                fill = pressing ? ActivePressBack
+                     : hovering ? ActiveHoverBack
+                     : ActiveBack;
+            }
+            else if (pressing)
+            {
+                fill = PressBack;
+            }
+            else if (hovering)
+            {
+                fill = HoverBack;
+            }
+
+            if (fill.A > 0)
+            {
+                using (SolidBrush br = new SolidBrush(fill))
+                {
+                    if (IsCircle) g.FillEllipse(br, rect);
+                    else using (GraphicsPath gp = GdiHelpers.CreateRoundRect(rect, CornerRadius)) g.FillPath(br, gp);
+                }
+            }
+
+            if (!IsPrimary && !IsActive && BorderNormal != Color.Empty)
+            {
+                using (Pen bp = new Pen(BorderNormal, 1f))
+                {
+                    if (IsCircle) g.DrawEllipse(bp, rect);
+                    else using (GraphicsPath gp = GdiHelpers.CreateRoundRect(rect, CornerRadius)) g.DrawPath(bp, gp);
+                }
+            }
+
+            Color fg = (IsPrimary || IsActive)
+                ? ForeActive
+                : ((hovering && ForeHover != Color.Empty) ? ForeHover : ForeNormal);
+
+            if (IsVectorGlyph(Glyph))
+            {
+                DrawVectorGlyph(g, Glyph, fg, Width, Height, IsCircle);
+            }
+            else if (!string.IsNullOrEmpty(Glyph))
+            {
+                Font f = GlyphFont != null ? GlyphFont : this.Font;
+                Rectangle tr = new Rectangle(0, 0, Width, Height);
+                TextRenderer.DrawText(g, Glyph, f, tr, fg,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+            }
+        }
+
+        private static bool IsVectorGlyph(string g)
+        {
+            return g == "▶" || g == "⏸" || g == "⏮" || g == "⏭"
+                || g == "🔍" || g == "✕" || g == "×" || g == "🔀"
+                || g == "🔊" || g == "🔉" || g == "🔇";
+        }
+
+        private static void DrawVectorGlyph(Graphics g, string glyph, Color color, int w, int h, bool isCircle)
+        {
+            float cx = w / 2f;
+            float cy = h / 2f;
+
+            if (glyph == "▶")
+            {
+                float s = isCircle ? 6.2f : 5.0f;
+                float ox = 1.0f;
+                PointF[] pts = new PointF[] {
+                    new PointF(cx - s * 0.72f + ox, cy - s),
+                    new PointF(cx - s * 0.72f + ox, cy + s),
+                    new PointF(cx + s * 1.05f + ox, cy)
+                };
+                using (SolidBrush br = new SolidBrush(color)) g.FillPolygon(br, pts);
+            }
+            else if (glyph == "⏸")
+            {
+                float barW = isCircle ? 3.2f : 2.6f;
+                float barH = isCircle ? 12.0f : 9.6f;
+                float gap = isCircle ? 3.2f : 2.6f;
+                using (SolidBrush br = new SolidBrush(color))
+                {
+                    g.FillRectangle(br, cx - gap / 2f - barW, cy - barH / 2f, barW, barH);
+                    g.FillRectangle(br, cx + gap / 2f, cy - barH / 2f, barW, barH);
+                }
+            }
+            else if (glyph == "⏮")
+            {
+                float s = 4.6f;
+                using (SolidBrush br = new SolidBrush(color))
+                {
+                    g.FillRectangle(br, cx - 5.2f, cy - s, 1.9f, s * 2f);
+                    PointF[] pts = new PointF[] {
+                        new PointF(cx + 4.8f, cy - s),
+                        new PointF(cx + 4.8f, cy + s),
+                        new PointF(cx - 2.6f, cy)
+                    };
+                    g.FillPolygon(br, pts);
+                }
+            }
+            else if (glyph == "⏭")
+            {
+                float s = 4.6f;
+                using (SolidBrush br = new SolidBrush(color))
+                {
+                    g.FillRectangle(br, cx + 3.3f, cy - s, 1.9f, s * 2f);
+                    PointF[] pts = new PointF[] {
+                        new PointF(cx - 4.8f, cy - s),
+                        new PointF(cx - 4.8f, cy + s),
+                        new PointF(cx + 2.6f, cy)
+                    };
+                    g.FillPolygon(br, pts);
+                }
+            }
+            else if (glyph == "🔍")
+            {
+                using (Pen p = new Pen(color, 1.75f))
+                {
+                    p.StartCap = LineCap.Round;
+                    p.EndCap = LineCap.Round;
+                    g.DrawEllipse(p, cx - 6.2f, cy - 6.2f, 10.2f, 10.2f);
+                    g.DrawLine(p, cx + 2.4f, cy + 2.4f, cx + 6.4f, cy + 6.4f);
+                }
+            }
+            else if (glyph == "✕" || glyph == "×")
+            {
+                float s = glyph == "×" ? 3.8f : 4.6f;
+                using (Pen p = new Pen(color, 1.65f))
+                {
+                    p.StartCap = LineCap.Round;
+                    p.EndCap = LineCap.Round;
+                    g.DrawLine(p, cx - s, cy - s, cx + s, cy + s);
+                    g.DrawLine(p, cx + s, cy - s, cx - s, cy + s);
+                }
+            }
+            else if (glyph == "🔀")
+            {
+                using (Pen p = new Pen(color, 1.55f))
+                {
+                    p.StartCap = LineCap.Round;
+                    p.EndCap = LineCap.Round;
+                    p.LineJoin = LineJoin.Round;
+                    // Top-left to bottom-right curve
+                    g.DrawLine(p, cx - 6f, cy - 3.5f, cx - 2.2f, cy - 3.5f);
+                    g.DrawLine(p, cx - 2.2f, cy - 3.5f, cx + 2.2f, cy + 3.5f);
+                    g.DrawLine(p, cx + 2.2f, cy + 3.5f, cx + 5.8f, cy + 3.5f);
+                    // Bottom-left to top-right curve
+                    g.DrawLine(p, cx - 6f, cy + 3.5f, cx - 2.2f, cy + 3.5f);
+                    g.DrawLine(p, cx - 2.2f, cy + 3.5f, cx + 2.2f, cy - 3.5f);
+                    g.DrawLine(p, cx + 2.2f, cy - 3.5f, cx + 5.8f, cy - 3.5f);
+                    // Tiny arrowheads
+                    g.DrawLine(p, cx + 3.6f, cy - 5.5f, cx + 6.0f, cy - 3.5f);
+                    g.DrawLine(p, cx + 3.6f, cy - 1.5f, cx + 6.0f, cy - 3.5f);
+                    g.DrawLine(p, cx + 3.6f, cy + 1.5f, cx + 6.0f, cy + 3.5f);
+                    g.DrawLine(p, cx + 3.6f, cy + 5.5f, cx + 6.0f, cy + 3.5f);
+                }
+            }
+            else if (glyph == "🔊" || glyph == "🔉" || glyph == "🔇")
+            {
+                // Speaker body
+                PointF[] spk = new PointF[] {
+                    new PointF(cx - 6.0f, cy - 2.4f),
+                    new PointF(cx - 3.0f, cy - 2.4f),
+                    new PointF(cx + 0.4f, cy - 5.4f),
+                    new PointF(cx + 0.4f, cy + 5.4f),
+                    new PointF(cx - 3.0f, cy + 2.4f),
+                    new PointF(cx - 6.0f, cy + 2.4f)
+                };
+                using (SolidBrush br = new SolidBrush(color)) g.FillPolygon(br, spk);
+
+                using (Pen p = new Pen(color, 1.45f))
+                {
+                    p.StartCap = LineCap.Round;
+                    p.EndCap = LineCap.Round;
+                    if (glyph == "🔇")
+                    {
+                        g.DrawLine(p, cx + 2.6f, cy - 2.6f, cx + 6.8f, cy + 2.6f);
+                        g.DrawLine(p, cx + 6.8f, cy - 2.6f, cx + 2.6f, cy + 2.6f);
+                    }
+                    else
+                    {
+                        g.DrawArc(p, cx - 0.8f, cy - 3.2f, 4.6f, 6.4f, -55, 110);
+                        if (glyph == "🔊")
+                        {
+                            g.DrawArc(p, cx + 0.2f, cy - 5.4f, 6.8f, 10.8f, -55, 110);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Sleek Custom-Drawn Flat Pill Slider (Progress & Volume) ---
+    internal class ModernSlider : Control
+    {
+        public float Value = 0f; // 0.0 .. 1.0
+        public Color TrackColor = Color.FromArgb(46, 50, 48);
+        public Color FillColor = Color.FromArgb(29, 185, 84);
+        public Color FillHoverColor = Color.FromArgb(38, 218, 102);
+        public Color ThumbColor = Color.White;
+        public int BarHeight = 4;
+        public bool AlwaysShowThumb = false;
+        public bool IsInteractive = true;
+
+        public event EventHandler<float> ValueChangedByUser;
+
+        private bool hovering = false;
+        private bool dragging = false;
+
+        public ModernSlider()
+        {
+            this.SetStyle(
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.SupportsTransparentBackColor |
+                ControlStyles.ResizeRedraw, true);
+            this.BackColor = Color.Transparent;
+            this.Cursor = Cursors.Hand;
+        }
+
+        public void SetValue(float v)
+        {
+            if (dragging) return;
+            float clamped = Math.Max(0f, Math.Min(1f, v));
+            if (Math.Abs(clamped - Value) > 0.001f)
+            {
+                Value = clamped;
+                Invalidate();
+            }
+        }
+
+        private float PosToVal(int x)
+        {
+            int pad = 6;
+            int usable = Math.Max(1, Width - pad * 2);
+            return Math.Max(0f, Math.Min(1f, (float)(x - pad) / usable));
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { hovering = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hovering = false; Invalidate(); base.OnMouseLeave(e); }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (!IsInteractive || e.Button != MouseButtons.Left) return;
+            dragging = true;
+            Value = PosToVal(e.X);
+            Invalidate();
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (dragging)
+            {
+                Value = PosToVal(e.X);
+                Invalidate();
+                if (ValueChangedByUser != null) ValueChangedByUser(this, Value);
+            }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            if (dragging)
+            {
+                dragging = false;
+                Value = PosToVal(e.X);
+                Invalidate();
+                if (ValueChangedByUser != null) ValueChangedByUser(this, Value);
+            }
+            base.OnMouseUp(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            int pad = 6;
+            float trackW = Math.Max(1f, Width - pad * 2);
+            float trackY = (Height - BarHeight) / 2f;
+
+            using (SolidBrush br = new SolidBrush(TrackColor))
+            using (GraphicsPath gp = GdiHelpers.CreatePill(pad, trackY, trackW, BarHeight))
+            {
+                g.FillPath(br, gp);
+            }
+
+            float fillW = trackW * Math.Max(0f, Math.Min(1f, Value));
+            if (fillW > 1f)
+            {
+                Color fc = (hovering || dragging) ? FillHoverColor : FillColor;
+                using (SolidBrush br = new SolidBrush(fc))
+                using (GraphicsPath gp = GdiHelpers.CreatePill(pad, trackY, fillW, BarHeight))
+                {
+                    g.FillPath(br, gp);
+                }
+            }
+
+            if (AlwaysShowThumb || hovering || dragging)
+            {
+                float d = (hovering || dragging) ? 11f : 9f;
+                float cx = pad + fillW;
+                float cy = Height / 2f;
+                using (SolidBrush br = new SolidBrush(ThumbColor))
+                {
+                    g.FillEllipse(br, cx - d / 2f, cy - d / 2f, d, d);
+                }
+            }
+        }
+    }
+
+    // --- Silky-Smooth 100% Double-Buffered Custom Track & Playlist List ---
+    // Replaces standard WinForms ListBox: zero WM_ERASEBKGND flicker, zero native scrollbar,
+    // zero per-paint Font/Brush leaks, targeted dirty-rect hover invalidation, smooth scrolling.
+    internal class ModernTrackList : Control
+    {
+        public event EventHandler<TrackClickEventArgs> ItemActivated;
+
+        private const int ItemHeight = 52;
+        private const int ScrollHitWidth = 14;
+
+        private List<MediaItem> items = new List<MediaItem>();
+        private string currentTrackUri = "";
+        private bool isPlaying = false;
+        private string emptyText = "";
+
+        private float scrollY = 0f;
+        private float targetScrollY = 0f;
+        private int hoveredIndex = -1;
+        private int pressedIndex = -1;
+
+        private bool scrollHover = false;
+        private bool scrollDragging = false;
+        private float dragStartMouseY = 0f;
+        private float dragStartScrollY = 0f;
+
+        private Timer scrollTimer;
+
+        // Cached GDI resources (created once, disposed in Dispose)
+        private readonly Font fontTitle;
+        private readonly Font fontSubtitle;
+        private readonly Font fontDuration;
+        private readonly Font fontEmpty;
+
+        private readonly Color colBg = Color.FromArgb(16, 17, 17);
+        private Color colAccent = Color.FromArgb(29, 185, 84);
+        private Color colAccentFg = Color.FromArgb(12, 16, 14);
+        private readonly Color colTextPrimary = Color.FromArgb(244, 246, 245);
+        private readonly Color colTextMuted = Color.FromArgb(156, 164, 160);
+        private readonly Color colTextMutedHover = Color.FromArgb(182, 190, 186);
+        private readonly Color colTextDim = Color.FromArgb(110, 118, 114);
+
+        private readonly SolidBrush brCardHover;
+        private readonly SolidBrush brCardPress;
+        private SolidBrush brCardPlaying;
+        private SolidBrush brCardPlayingHover;
+        private SolidBrush brCardPlayingPress;
+        private readonly SolidBrush brBadgeIdle;
+        private SolidBrush brBadgeActive;
+        private SolidBrush brBadgeHover;
+        private SolidBrush brGlyphActive;
+        private readonly SolidBrush brGlyphWhite;
+        private readonly SolidBrush brGlyphMuted;
+        private readonly SolidBrush brThumbScrim;
+        private readonly SolidBrush brScrollTrack;
+        private readonly SolidBrush brScrollThumbIdle;
+        private readonly SolidBrush brScrollThumbHover;
+        private SolidBrush brScrollThumbDrag;
+
+        private readonly Pen penCardHoverBorder;
+        private Pen penCardPlayingBorder;
+        private Pen penCardPlayingHoverBorder;
+        private readonly Pen penBadgeIdleBorder;
+        private readonly Pen penThumbBorder;
+        private readonly Pen penGlyphMuted;
+        private Pen penGlyphActive;
+
+        // Bounded async thumbnail cache (max 80 entries at 68x68 px, max 4 parallel downloads)
+        private const int MaxThumbCache = 80;
+        private readonly object thumbLock = new object();
+        private readonly Dictionary<string, Bitmap> thumbCache = new Dictionary<string, Bitmap>();
+        private readonly LinkedList<string> thumbOrder = new LinkedList<string>();
+        private readonly HashSet<string> thumbInFlight = new HashSet<string>();
+        private readonly System.Threading.SemaphoreSlim thumbSemaphore = new System.Threading.SemaphoreSlim(4);
+        private bool isDisposedFlag = false;
+
+        public ModernTrackList()
+        {
+            this.SetStyle(
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.ResizeRedraw |
+                ControlStyles.Selectable, true);
+            this.BackColor = colBg;
+
+            fontTitle = new Font("Segoe UI Semibold", 9.2f, FontStyle.Bold);
+            fontSubtitle = new Font("Segoe UI", 8.1f, FontStyle.Regular);
+            fontDuration = new Font("Consolas", 7.8f, FontStyle.Regular);
+            fontEmpty = new Font("Segoe UI", 9.0f, FontStyle.Regular);
+
+            brCardHover = new SolidBrush(Color.FromArgb(32, 36, 34));
+            brCardPress = new SolidBrush(Color.FromArgb(42, 47, 45));
+            brBadgeIdle = new SolidBrush(Color.FromArgb(25, 28, 27));
+            brGlyphWhite = new SolidBrush(Color.White);
+            brGlyphMuted = new SolidBrush(colTextMuted);
+            brThumbScrim = new SolidBrush(Color.FromArgb(148, 10, 12, 11));
+            brScrollTrack = new SolidBrush(Color.FromArgb(24, 27, 26));
+            brScrollThumbIdle = new SolidBrush(Color.FromArgb(56, 62, 59));
+            brScrollThumbHover = new SolidBrush(Color.FromArgb(104, 114, 109));
+
+            penCardHoverBorder = new Pen(Color.FromArgb(46, 52, 49), 1f);
+            penBadgeIdleBorder = new Pen(Color.FromArgb(38, 43, 40), 1f);
+            penThumbBorder = new Pen(Color.FromArgb(42, 255, 255, 255), 1f);
+            penGlyphMuted = new Pen(colTextMuted, 1.55f);
+            penGlyphMuted.StartCap = LineCap.Round;
+            penGlyphMuted.EndCap = LineCap.Round;
+
+            RebuildAccentResources(colAccent, colAccentFg);
+
+            scrollTimer = new Timer();
+            scrollTimer.Interval = 15;
+            scrollTimer.Tick += ScrollTimer_Tick;
+        }
+
+        private void RebuildAccentResources(Color accent, Color accentFg)
+        {
+            colAccent = accent;
+            colAccentFg = accentFg;
+
+            if (brCardPlaying != null) brCardPlaying.Dispose();
+            if (brCardPlayingHover != null) brCardPlayingHover.Dispose();
+            if (brCardPlayingPress != null) brCardPlayingPress.Dispose();
+            if (brBadgeActive != null) brBadgeActive.Dispose();
+            if (brBadgeHover != null) brBadgeHover.Dispose();
+            if (brGlyphActive != null) brGlyphActive.Dispose();
+            if (brScrollThumbDrag != null) brScrollThumbDrag.Dispose();
+            if (penCardPlayingBorder != null) penCardPlayingBorder.Dispose();
+            if (penCardPlayingHoverBorder != null) penCardPlayingHoverBorder.Dispose();
+            if (penGlyphActive != null) penGlyphActive.Dispose();
+
+            Color cardBg = GdiHelpers.Mix(colBg, accent, 0.14f);
+            Color cardBgHover = GdiHelpers.Mix(colBg, accent, 0.22f);
+            Color cardBgPress = GdiHelpers.Mix(colBg, accent, 0.28f);
+            Color borderCol = GdiHelpers.Mix(colBg, accent, 0.34f);
+            Color borderHoverCol = GdiHelpers.Mix(colBg, accent, 0.50f);
+
+            brCardPlaying = new SolidBrush(cardBg);
+            brCardPlayingHover = new SolidBrush(cardBgHover);
+            brCardPlayingPress = new SolidBrush(cardBgPress);
+            brBadgeActive = new SolidBrush(accent);
+            brBadgeHover = new SolidBrush(GdiHelpers.ShiftLightness(accent, 0.06f));
+            brGlyphActive = new SolidBrush(accentFg);
+            brScrollThumbDrag = new SolidBrush(accent);
+
+            penCardPlayingBorder = new Pen(borderCol, 1f);
+            penCardPlayingHoverBorder = new Pen(borderHoverCol, 1f);
+            penGlyphActive = new Pen(accentFg, 1.7f);
+            penGlyphActive.StartCap = LineCap.Round;
+            penGlyphActive.EndCap = LineCap.Round;
+        }
+
+        public void SetAccentColor(Color accent, Color accentFg)
+        {
+            if (accent.ToArgb() == colAccent.ToArgb() && accentFg.ToArgb() == colAccentFg.ToArgb()) return;
+            RebuildAccentResources(accent, accentFg);
+            Invalidate();
+        }
+
+        private Bitmap GetOrRequestThumb(string url, int rowIndex)
+        {
+            if (string.IsNullOrEmpty(url) || isDisposedFlag) return null;
+
+            lock (thumbLock)
+            {
+                Bitmap existing;
+                if (thumbCache.TryGetValue(url, out existing))
+                {
+                    return existing;
+                }
+                if (thumbInFlight.Contains(url)) return null;
+                thumbInFlight.Add(url);
+            }
+
+            Task.Run(delegate
+            {
+                bool acquired = false;
+                try
+                {
+                    thumbSemaphore.Wait();
+                    acquired = true;
+                    if (isDisposedFlag) return;
+
+                    Bitmap thumb = null;
+                    using (WebClient wc = new WebClient())
+                    {
+                        byte[] data = wc.DownloadData(url);
+                        using (MemoryStream ms = new MemoryStream(data))
+                        using (Image raw = Image.FromStream(ms))
+                        {
+                            thumb = new Bitmap(68, 68);
+                            using (Graphics g = Graphics.FromImage(thumb))
+                            {
+                                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                                g.SmoothingMode = SmoothingMode.AntiAlias;
+                                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                                g.DrawImage(raw, 0, 0, 68, 68);
+                            }
+                        }
+                    }
+
+                    if (thumb != null)
+                    {
+                        List<Bitmap> toDispose = new List<Bitmap>();
+                        lock (thumbLock)
+                        {
+                            if (isDisposedFlag)
+                            {
+                                toDispose.Add(thumb);
+                            }
+                            else
+                            {
+                                if (thumbCache.ContainsKey(url))
+                                {
+                                    toDispose.Add(thumb);
+                                }
+                                else
+                                {
+                                    thumbCache[url] = thumb;
+                                    thumbOrder.AddLast(url);
+                                    while (thumbOrder.Count > MaxThumbCache)
+                                    {
+                                        string oldestKey = thumbOrder.First.Value;
+                                        thumbOrder.RemoveFirst();
+                                        Bitmap oldestBmp;
+                                        if (thumbCache.TryGetValue(oldestKey, out oldestBmp))
+                                        {
+                                            thumbCache.Remove(oldestKey);
+                                            if (oldestBmp != null) toDispose.Add(oldestBmp);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        for (int k = 0; k < toDispose.Count; k++) toDispose[k].Dispose();
+
+                        if (!isDisposedFlag && this.IsHandleCreated)
+                        {
+                            try
+                            {
+                                this.BeginInvoke((Action)delegate
+                                {
+                                    if (isDisposedFlag) return;
+                                    for (int r = 0; r < items.Count; r++)
+                                    {
+                                        if (items[r] != null && items[r].ImageUrl == url)
+                                        {
+                                            InvalidateRow(r);
+                                        }
+                                    }
+                                });
+                            }
+                            catch { }
+                        }
+                    }
+                }
+                catch { }
+                finally
+                {
+                    lock (thumbLock) { thumbInFlight.Remove(url); }
+                    if (acquired) { try { thumbSemaphore.Release(); } catch { } }
+                }
+            });
+
+            return null;
+        }
+
+        private float TotalContentHeight
+        {
+            get { return items.Count * (float)ItemHeight; }
+        }
+
+        private float MaxScroll
+        {
+            get { return Math.Max(0f, TotalContentHeight - Height); }
+        }
+
+        public void SetItems(List<MediaItem> newItems, string emptyMessage)
+        {
+            items = newItems != null ? new List<MediaItem>(newItems) : new List<MediaItem>();
+            emptyText = emptyMessage ?? "";
+            scrollY = 0f;
+            targetScrollY = 0f;
+            scrollTimer.Stop();
+            pressedIndex = -1;
+            scrollDragging = false;
+            UpdateHoverFromCursor();
+            Invalidate();
+        }
+
+        public void ClearItems(string emptyMessage)
+        {
+            items = new List<MediaItem>();
+            emptyText = emptyMessage ?? "";
+            scrollY = 0f;
+            targetScrollY = 0f;
+            scrollTimer.Stop();
+            hoveredIndex = -1;
+            pressedIndex = -1;
+            scrollHover = false;
+            scrollDragging = false;
+            Invalidate();
+        }
+
+        public void SetPlaybackState(string trackUri, bool playing)
+        {
+            string prevUri = currentTrackUri;
+            bool prevPlay = isPlaying;
+            currentTrackUri = trackUri ?? "";
+            isPlaying = playing;
+
+            if (prevUri == currentTrackUri && prevPlay == isPlaying) return;
+
+            for (int i = 0; i < items.Count; i++)
+            {
+                string u = items[i].Uri;
+                if (!string.IsNullOrEmpty(u) && (u == prevUri || u == currentTrackUri))
+                {
+                    InvalidateRow(i);
+                }
+            }
+        }
+
+        public void HandleWheelDelta(int delta)
+        {
+            float maxS = MaxScroll;
+            if (maxS <= 0f) return;
+
+            float step = -(delta / 120f) * (ItemHeight * 1.85f);
+            targetScrollY = Clamp(targetScrollY + step, 0f, maxS);
+            if (!scrollTimer.Enabled) scrollTimer.Start();
+        }
+
+        private void ScrollTimer_Tick(object sender, EventArgs e)
+        {
+            float diff = targetScrollY - scrollY;
+            if (Math.Abs(diff) < 0.45f)
+            {
+                scrollY = targetScrollY;
+                scrollTimer.Stop();
+            }
+            else
+            {
+                scrollY += diff * 0.34f;
+            }
+            UpdateHoverFromCursor();
+            Invalidate();
+        }
+
+        private void UpdateHoverFromCursor()
+        {
+            if (scrollDragging) return;
+            Point pt = this.PointToClient(Cursor.Position);
+            if (!this.ClientRectangle.Contains(pt))
+            {
+                hoveredIndex = -1;
+                scrollHover = false;
+                return;
+            }
+            if (MaxScroll > 0f && pt.X >= Width - ScrollHitWidth)
+            {
+                hoveredIndex = -1;
+                scrollHover = true;
+                this.Cursor = Cursors.Default;
+            }
+            else
+            {
+                scrollHover = false;
+                hoveredIndex = GetIndexAtY(pt.Y);
+                this.Cursor = hoveredIndex >= 0 ? Cursors.Hand : Cursors.Default;
+            }
+        }
+
+        private int GetIndexAtY(int clientY)
+        {
+            if (items.Count == 0 || clientY < 0 || clientY >= Height) return -1;
+            int idx = (int)Math.Floor((clientY + scrollY) / ItemHeight);
+            if (idx < 0 || idx >= items.Count) return -1;
+            return idx;
+        }
+
+        private void InvalidateRow(int idx)
+        {
+            if (idx < 0 || idx >= items.Count) return;
+            int top = (int)Math.Floor(idx * ItemHeight - scrollY) - 2;
+            int h = ItemHeight + 4;
+            if (top + h < 0 || top > Height) return;
+            Invalidate(new Rectangle(0, top, Width, h));
+        }
+
+        private void InvalidateScrollStrip()
+        {
+            Invalidate(new Rectangle(Width - ScrollHitWidth, 0, ScrollHitWidth, Height));
+        }
+
+        private RectangleF GetScrollThumbRect(bool expanded)
+        {
+            float maxS = MaxScroll;
+            if (maxS <= 0f) return RectangleF.Empty;
+
+            float trackTop = 4f;
+            float trackH = Math.Max(1f, Height - 8f);
+            float thumbH = Math.Max(28f, trackH * ((float)Height / TotalContentHeight));
+            if (thumbH > trackH) thumbH = trackH;
+            float ratio = maxS > 0f ? (scrollY / maxS) : 0f;
+            float thumbY = trackTop + ratio * (trackH - thumbH);
+            float thumbW = expanded ? 6f : 4.5f;
+            float thumbX = Width - 6f - thumbW / 2f;
+            return new RectangleF(thumbX, thumbY, thumbW, thumbH);
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs pevent)
+        {
+            // Intentionally empty: OnPaint draws full client area into double buffer (zero flicker)
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            HandleWheelDelta(e.Delta);
+            base.OnMouseWheel(e);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (scrollDragging)
+            {
+                float maxS = MaxScroll;
+                if (maxS > 0f)
+                {
+                    RectangleF thumb = GetScrollThumbRect(true);
+                    float trackTravel = Math.Max(1f, (Height - 8f) - thumb.Height);
+                    float deltaY = e.Y - dragStartMouseY;
+                    scrollY = Clamp(dragStartScrollY + (deltaY / trackTravel) * maxS, 0f, maxS);
+                    targetScrollY = scrollY;
+                    scrollTimer.Stop();
+                    Invalidate();
+                }
+                base.OnMouseMove(e);
+                return;
+            }
+
+            bool overScroll = (MaxScroll > 0f && e.X >= Width - ScrollHitWidth);
+            if (overScroll)
+            {
+                if (this.Cursor != Cursors.Default) this.Cursor = Cursors.Default;
+                if (hoveredIndex != -1)
+                {
+                    int old = hoveredIndex;
+                    hoveredIndex = -1;
+                    InvalidateRow(old);
+                }
+                if (!scrollHover)
+                {
+                    scrollHover = true;
+                    InvalidateScrollStrip();
+                }
+            }
+            else
+            {
+                if (scrollHover)
+                {
+                    scrollHover = false;
+                    InvalidateScrollStrip();
+                }
+
+                int idx = GetIndexAtY(e.Y);
+                Cursor wantCursor = (idx >= 0) ? Cursors.Hand : Cursors.Default;
+                if (this.Cursor != wantCursor) this.Cursor = wantCursor;
+
+                if (idx != hoveredIndex)
+                {
+                    int old = hoveredIndex;
+                    hoveredIndex = idx;
+                    if (old >= 0) InvalidateRow(old);
+                    if (hoveredIndex >= 0) InvalidateRow(hoveredIndex);
+                }
+            }
+
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) { base.OnMouseDown(e); return; }
+
+            if (MaxScroll > 0f && e.X >= Width - ScrollHitWidth)
+            {
+                RectangleF thumb = GetScrollThumbRect(true);
+                if (e.Y >= thumb.Top - 3f && e.Y <= thumb.Bottom + 3f)
+                {
+                    scrollDragging = true;
+                    dragStartMouseY = e.Y;
+                    dragStartScrollY = scrollY;
+                    scrollTimer.Stop();
+                    this.Capture = true;
+                    InvalidateScrollStrip();
+                }
+                else
+                {
+                    // Click on track -> jump smoothly to clicked position
+                    float trackTravel = Math.Max(1f, (Height - 8f) - thumb.Height);
+                    float targetRatio = Clamp((e.Y - 4f - thumb.Height / 2f) / trackTravel, 0f, 1f);
+                    targetScrollY = targetRatio * MaxScroll;
+                    if (!scrollTimer.Enabled) scrollTimer.Start();
+                }
+                base.OnMouseDown(e);
+                return;
+            }
+
+            int idx = GetIndexAtY(e.Y);
+            if (idx >= 0)
+            {
+                pressedIndex = idx;
+                InvalidateRow(pressedIndex);
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            if (scrollDragging)
+            {
+                scrollDragging = false;
+                this.Capture = false;
+                UpdateHoverFromCursor();
+                Invalidate();
+                base.OnMouseUp(e);
+                return;
+            }
+
+            if (pressedIndex >= 0)
+            {
+                int clicked = pressedIndex;
+                pressedIndex = -1;
+                InvalidateRow(clicked);
+
+                int releaseIdx = GetIndexAtY(e.Y);
+                if (e.Button == MouseButtons.Left && releaseIdx == clicked && clicked < items.Count)
+                {
+                    bool clickedBadge = (e.X >= 8 && e.X <= 48);
+                    bool clickedRight = (items[clicked] != null && items[clicked].IsRecentSearch && e.X >= Width - 44);
+                    if (ItemActivated != null)
+                    {
+                        ItemActivated(this, new TrackClickEventArgs(items[clicked], clicked, clickedBadge, clickedRight));
+                    }
+                }
+            }
+            base.OnMouseUp(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            if (!scrollDragging)
+            {
+                int oldHover = hoveredIndex;
+                int oldPress = pressedIndex;
+                hoveredIndex = -1;
+                pressedIndex = -1;
+                if (oldHover >= 0) InvalidateRow(oldHover);
+                if (oldPress >= 0 && oldPress != oldHover) InvalidateRow(oldPress);
+                if (scrollHover)
+                {
+                    scrollHover = false;
+                    InvalidateScrollStrip();
+                }
+            }
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+
+            // Fill background BEFORE enabling AntiAlias so clip-rect edges never blend with black (zero 1px seams)
+            g.SmoothingMode = SmoothingMode.None;
+            g.PixelOffsetMode = PixelOffsetMode.Default;
+            g.Clear(colBg);
+
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+            if (items.Count == 0)
+            {
+                if (!string.IsNullOrEmpty(emptyText))
+                {
+                    Rectangle r = new Rectangle(16, 0, Width - 32, Height);
+                    TextRenderer.DrawText(g, emptyText, fontEmpty, r, colTextDim,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+                }
+                return;
+            }
+
+            bool hasScroll = MaxScroll > 0f;
+            int rightPad = hasScroll ? 14 : 4;
+
+            int firstIdx = Math.Max(0, (int)Math.Floor((scrollY + e.ClipRectangle.Top - 2) / ItemHeight));
+            int lastIdx = Math.Min(items.Count - 1, (int)Math.Ceiling((scrollY + e.ClipRectangle.Bottom + 2) / ItemHeight));
+
+            for (int i = firstIdx; i <= lastIdx; i++)
+            {
+                MediaItem item = items[i];
+                if (item == null) continue;
+
+                float rowTop = i * ItemHeight - scrollY;
+                bool isNowPlaying = (!item.IsPlaylist && !string.IsNullOrEmpty(currentTrackUri) && item.Uri == currentTrackUri);
+                bool isHover = (i == hoveredIndex && !scrollDragging);
+                bool isPress = (i == pressedIndex);
+
+                // Rounded row card
+                RectangleF cardRect = new RectangleF(2.5f, rowTop + 2.5f, Width - 2.5f - rightPad, ItemHeight - 5f);
+                if (isPress || isHover || isNowPlaying)
+                {
+                    SolidBrush fillBr;
+                    Pen borderPen = null;
+
+                    if (isNowPlaying)
+                    {
+                        fillBr = isPress ? brCardPlayingPress : (isHover ? brCardPlayingHover : brCardPlaying);
+                        borderPen = isHover ? penCardPlayingHoverBorder : penCardPlayingBorder;
+                    }
+                    else
+                    {
+                        fillBr = isPress ? brCardPress : brCardHover;
+                        borderPen = penCardHoverBorder;
+                    }
+
+                    using (GraphicsPath gp = GdiHelpers.CreateRoundRect(cardRect, 9.5f))
+                    {
+                        g.FillPath(fillBr, gp);
+                        if (borderPen != null) g.DrawPath(borderPen, gp);
+                    }
+                }
+
+                // Left rounded cover thumbnail or icon badge (34x34)
+                float badgeSize = 34f;
+                RectangleF badgeRect = new RectangleF(10.5f, rowTop + (ItemHeight - badgeSize) / 2f, badgeSize, badgeSize);
+                Bitmap thumb = (!item.IsRecentSearch && !string.IsNullOrEmpty(item.ImageUrl))
+                    ? GetOrRequestThumb(item.ImageUrl, i)
+                    : null;
+
+                if (thumb != null)
+                {
+                    using (GraphicsPath bp = GdiHelpers.CreateRoundRect(badgeRect, 7f))
+                    {
+                        GraphicsState st = g.Save();
+                        g.SetClip(bp);
+                        InterpolationMode oldInterp = g.InterpolationMode;
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.DrawImage(thumb, badgeRect);
+                        g.InterpolationMode = oldInterp;
+
+                        if (isNowPlaying || isHover)
+                        {
+                            g.FillRectangle(brThumbScrim, badgeRect);
+                        }
+                        g.Restore(st);
+                        g.DrawPath(penThumbBorder, bp);
+                    }
+
+                    if (isNowPlaying || isHover)
+                    {
+                        DrawThumbOverlayIcon(g, badgeRect, item.IsPlaylist, isNowPlaying, isPlaying, isHover);
+                    }
+                }
+                else
+                {
+                    bool badgeHighlighted = !item.IsRecentSearch && (isNowPlaying || isHover);
+                    using (GraphicsPath bp = GdiHelpers.CreateRoundRect(badgeRect, 8f))
+                    {
+                        SolidBrush bFill = badgeHighlighted
+                            ? (isNowPlaying && isHover ? brBadgeHover : brBadgeActive)
+                            : brBadgeIdle;
+                        g.FillPath(bFill, bp);
+                        if (!badgeHighlighted) g.DrawPath(penBadgeIdleBorder, bp);
+                    }
+
+                    DrawBadgeIcon(g, badgeRect, item.IsPlaylist, item.IsRecentSearch, isNowPlaying, isPlaying, isHover);
+                }
+
+                // Title & Subtitle
+                int textX = 54;
+                int durReserved = string.IsNullOrEmpty(item.Duration) ? 10 : 66;
+                int textW = Math.Max(40, (Width - rightPad) - textX - durReserved);
+
+                Color titleColor = isNowPlaying ? colAccent : colTextPrimary;
+                Color subColor = isHover ? colTextMutedHover : colTextMuted;
+
+                Rectangle titleRect = new Rectangle(textX, (int)Math.Round(rowTop + 8), textW, 19);
+                Rectangle subRect = new Rectangle(textX, (int)Math.Round(rowTop + 28), textW, 16);
+
+                TextRenderer.DrawText(g, item.Title ?? "", fontTitle, titleRect, titleColor,
+                    TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+
+                TextRenderer.DrawText(g, item.Subtitle ?? "", fontSubtitle, subRect, subColor,
+                    TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+
+                // Right duration / track count
+                if (!string.IsNullOrEmpty(item.Duration))
+                {
+                    Rectangle durRect = new Rectangle(Width - rightPad - 64, (int)Math.Round(rowTop + 18), 54, 16);
+                    Color durCol = isNowPlaying ? colAccent : (isHover ? colTextMuted : colTextDim);
+                    TextRenderer.DrawText(g, item.Duration, fontDuration, durRect, durCol,
+                        TextFormatFlags.Right | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                }
+            }
+
+            // Sleek Custom-Drawn Thin Dark Rounded Scrollbar
+            if (hasScroll)
+            {
+                bool expanded = scrollHover || scrollDragging;
+                if (expanded)
+                {
+                    using (GraphicsPath trackGp = GdiHelpers.CreatePill(Width - 9f, 4f, 6f, Height - 8f))
+                    {
+                        g.FillPath(brScrollTrack, trackGp);
+                    }
+                }
+
+                RectangleF thumbRect = GetScrollThumbRect(expanded);
+                if (thumbRect.Height > 0f)
+                {
+                    SolidBrush thumbBr = scrollDragging
+                        ? brScrollThumbDrag
+                        : (scrollHover ? brScrollThumbHover : brScrollThumbIdle);
+                    using (GraphicsPath thumbGp = GdiHelpers.CreatePill(thumbRect.X, thumbRect.Y, thumbRect.Width, thumbRect.Height))
+                    {
+                        g.FillPath(thumbBr, thumbGp);
+                    }
+                }
+            }
+        }
+
+        private void DrawThumbOverlayIcon(Graphics g, RectangleF r, bool isPlaylist, bool isNowPlaying, bool playing, bool isHover)
+        {
+            float cx = r.X + r.Width / 2f;
+            float cy = r.Y + r.Height / 2f;
+
+            if (isNowPlaying)
+            {
+                using (SolidBrush brAcc = new SolidBrush(isHover ? Color.White : colAccent))
+                {
+                    if (isHover)
+                    {
+                        if (playing) DrawPauseBars(g, cx, cy, brAcc);
+                        else DrawPlayTriangle(g, cx, cy, brAcc);
+                    }
+                    else if (playing)
+                    {
+                        g.FillRectangle(brAcc, cx - 5.2f, cy - 1.0f, 2.5f, 6.2f);
+                        g.FillRectangle(brAcc, cx - 1.25f, cy - 5.4f, 2.5f, 10.6f);
+                        g.FillRectangle(brAcc, cx + 2.7f, cy - 2.6f, 2.5f, 7.8f);
+                    }
+                    else
+                    {
+                        DrawPlayTriangle(g, cx, cy, brAcc);
+                    }
+                }
+                return;
+            }
+
+            if (isHover)
+            {
+                DrawPlayTriangle(g, cx, cy, brGlyphWhite);
+            }
+        }
+
+        private void DrawBadgeIcon(Graphics g, RectangleF r, bool isPlaylist, bool isRecentSearch, bool isNowPlaying, bool playing, bool isHover)
+        {
+            float cx = r.X + r.Width / 2f;
+            float cy = r.Y + r.Height / 2f;
+
+            if (isRecentSearch)
+            {
+                // Clean minimalist vector clock/history icon
+                using (Pen p = new Pen(isHover ? colAccent : colTextMuted, 1.55f))
+                {
+                    p.StartCap = LineCap.Round;
+                    p.EndCap = LineCap.Round;
+                    g.DrawEllipse(p, cx - 6.2f, cy - 6.2f, 12.4f, 12.4f);
+                    g.DrawLine(p, cx, cy - 3.6f, cx, cy + 0.3f);
+                    g.DrawLine(p, cx, cy + 0.3f, cx + 2.8f, cy + 2.0f);
+                }
+                return;
+            }
+
+            if (isPlaylist)
+            {
+                Pen p = isHover ? penGlyphActive : penGlyphMuted;
+                g.DrawLine(p, cx - 6f, cy - 4.2f, cx + 6f, cy - 4.2f);
+                g.DrawLine(p, cx - 6f, cy, cx + 6f, cy);
+                g.DrawLine(p, cx - 6f, cy + 4.2f, cx + 1.5f, cy + 4.2f);
+                PointF[] tri = new PointF[] {
+                    new PointF(cx + 3.4f, cy + 1.8f),
+                    new PointF(cx + 3.4f, cy + 6.4f),
+                    new PointF(cx + 7.2f, cy + 4.1f)
+                };
+                g.FillPolygon(isHover ? brGlyphActive : brGlyphMuted, tri);
+                return;
+            }
+
+            if (isNowPlaying)
+            {
+                if (isHover)
+                {
+                    if (playing) DrawPauseBars(g, cx, cy, brGlyphActive);
+                    else DrawPlayTriangle(g, cx, cy, brGlyphActive);
+                }
+                else if (playing)
+                {
+                    g.FillRectangle(brGlyphActive, cx - 5.2f, cy - 1.0f, 2.5f, 6.2f);
+                    g.FillRectangle(brGlyphActive, cx - 1.25f, cy - 5.4f, 2.5f, 10.6f);
+                    g.FillRectangle(brGlyphActive, cx + 2.7f, cy - 2.6f, 2.5f, 7.8f);
+                }
+                else
+                {
+                    DrawPlayTriangle(g, cx, cy, brGlyphActive);
+                }
+                return;
+            }
+
+            if (isHover)
+            {
+                DrawPlayTriangle(g, cx, cy, brGlyphActive);
+            }
+            else
+            {
+                g.DrawLine(penGlyphMuted, cx - 2.2f, cy + 3.6f, cx - 2.2f, cy - 4.4f);
+                g.DrawLine(penGlyphMuted, cx + 4.2f, cy + 2.4f, cx + 4.2f, cy - 5.4f);
+                g.DrawLine(penGlyphMuted, cx - 2.2f, cy - 4.4f, cx + 4.2f, cy - 5.4f);
+                g.FillEllipse(brGlyphMuted, cx - 5.5f, cy + 1.6f, 4.3f, 3.6f);
+                g.FillEllipse(brGlyphMuted, cx + 0.9f, cy + 0.4f, 4.3f, 3.6f);
+            }
+        }
+
+        private static void DrawPlayTriangle(Graphics g, float cx, float cy, Brush br)
+        {
+            float s = 5.0f;
+            float ox = 0.9f;
+            PointF[] pts = new PointF[] {
+                new PointF(cx - s * 0.72f + ox, cy - s),
+                new PointF(cx - s * 0.72f + ox, cy + s),
+                new PointF(cx + s * 1.05f + ox, cy)
+            };
+            g.FillPolygon(br, pts);
+        }
+
+        private static void DrawPauseBars(Graphics g, float cx, float cy, Brush br)
+        {
+            float barW = 2.8f;
+            float barH = 10.2f;
+            float gap = 2.8f;
+            g.FillRectangle(br, cx - gap / 2f - barW, cy - barH / 2f, barW, barH);
+            g.FillRectangle(br, cx + gap / 2f, cy - barH / 2f, barW, barH);
+        }
+
+        private static float Clamp(float v, float min, float max)
+        {
+            if (v < min) return min;
+            if (v > max) return max;
+            return v;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                isDisposedFlag = true;
+                if (scrollTimer != null) { scrollTimer.Stop(); scrollTimer.Dispose(); scrollTimer = null; }
+                lock (thumbLock)
+                {
+                    foreach (KeyValuePair<string, Bitmap> kv in thumbCache)
+                    {
+                        if (kv.Value != null) kv.Value.Dispose();
+                    }
+                    thumbCache.Clear();
+                    thumbOrder.Clear();
+                    thumbInFlight.Clear();
+                }
+                thumbSemaphore.Dispose();
+                fontTitle.Dispose();
+                fontSubtitle.Dispose();
+                fontDuration.Dispose();
+                fontEmpty.Dispose();
+                brCardHover.Dispose();
+                brCardPress.Dispose();
+                if (brCardPlaying != null) brCardPlaying.Dispose();
+                if (brCardPlayingHover != null) brCardPlayingHover.Dispose();
+                if (brCardPlayingPress != null) brCardPlayingPress.Dispose();
+                brBadgeIdle.Dispose();
+                if (brBadgeActive != null) brBadgeActive.Dispose();
+                if (brBadgeHover != null) brBadgeHover.Dispose();
+                if (brGlyphActive != null) brGlyphActive.Dispose();
+                brGlyphWhite.Dispose();
+                brGlyphMuted.Dispose();
+                brThumbScrim.Dispose();
+                brScrollTrack.Dispose();
+                brScrollThumbIdle.Dispose();
+                brScrollThumbHover.Dispose();
+                if (brScrollThumbDrag != null) brScrollThumbDrag.Dispose();
+                penCardHoverBorder.Dispose();
+                if (penCardPlayingBorder != null) penCardPlayingBorder.Dispose();
+                if (penCardPlayingHoverBorder != null) penCardPlayingHoverBorder.Dispose();
+                penBadgeIdleBorder.Dispose();
+                penThumbBorder.Dispose();
+                penGlyphMuted.Dispose();
+                if (penGlyphActive != null) penGlyphActive.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
+
+    public class OverlayForm : Form, IMessageFilter
+    {
+        // --- Win32 Interop ---
+        [DllImport("user32.dll")]
+        private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+        [DllImport("user32.dll")]
+        private static extern bool ReleaseCapture();
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int Msg, int wParam, int lParam);
+        [DllImport("user32.dll")]
+        private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+        [DllImport("user32.dll")]
+        private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+        private const int WM_NCLBUTTONDOWN = 0xA1;
+        private const int HTCAPTION = 0x2;
+        private const int WM_HOTKEY = 0x0312;
+        private const int WM_MOUSEWHEEL = 0x020A;
+        private const uint MOD_ALT = 0x0001;
+        private const uint VK_M = 0x4D;
+        private const int HOTKEY_ID = 9001;
+
+        private const byte VK_MEDIA_NEXT_TRACK = 0xB0;
+        private const byte VK_MEDIA_PREV_TRACK = 0xB1;
+        private const byte VK_MEDIA_PLAY_PAUSE = 0xB3;
+        private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
+        private const uint KEYEVENTF_KEYUP = 0x0002;
+
+        // --- Modern Spotify Obsidian Palette ---
+        private readonly Color bgMain = Color.FromArgb(16, 17, 17);
+        private readonly Color bgSurface = Color.FromArgb(24, 27, 26);
+        private readonly Color bgCardHover = Color.FromArgb(36, 40, 38);
+        private readonly Color bgInput = Color.FromArgb(27, 30, 29);
+        private Color borderOuter = Color.FromArgb(42, 48, 44);
+        private readonly Color borderInner = Color.FromArgb(32, 36, 34);
+        private readonly Color accentGreen = Color.FromArgb(29, 185, 84);
+        private Color currentAccent = Color.FromArgb(29, 185, 84);
+        private Color currentAccentFg = Color.FromArgb(12, 16, 14);
+        private Color lastExtractedAccent = Color.FromArgb(29, 185, 84);
+        private bool dynamicAlbumTheme = true;
+        private readonly Color textPrimary = Color.FromArgb(244, 246, 245);
+        private readonly Color textMuted = Color.FromArgb(156, 164, 160);
+        private readonly Color textDim = Color.FromArgb(110, 118, 114);
+
+        // --- Dimensions ---
+        private const int W = 458;
+        private const int H_COMPACT = 104;
+        private const int H_EXPANDED = 548;
+
+        // --- Shared Cached Fonts (zero GDI leaks) ---
+        private Font fontTrack;
+        private Font fontArtist;
+        private Font fontTime;
+        private Font fontSearch;
+        private Font fontPlaceholder;
+        private Font fontTab;
+        private Font fontBtnSmall;
+        private Font fontBtnBold;
+        private Font fontDrawerInfo;
+        private Font fontFooter;
+
+        // --- Header Controls ---
+        private BufferedPanel headerPanel;
+        private RoundedAlbumArt picArt;
+        private Label lblTrack;
+        private Label lblArtist;
+        private Label lblTimeCur;
+        private Label lblTimeDur;
+        private ModernSlider seekSlider;
+        private ModernButton btnShuffle;
+        private ModernButton btnPrev;
+        private ModernButton btnPlay;
+        private ModernButton btnNext;
+        private ModernButton btnMute;
+        private ModernSlider volSlider;
+        private ModernButton btnExpand;
+        private ModernButton btnHide;
+
+        // --- Drawer Controls ---
+        private BufferedPanel drawerPanel;
+        private RoundedSearchBox searchWrap;
+        private TextBox txtSearch;
+        private Label lblSearchPlaceholder;
+        private ModernButton btnClearSearch;
+        private ModernButton btnSearchGo;
+        private ModernButton tabPlaylists;
+        private ModernButton tabLiked;
+        private ModernButton tabRecent;
+        private ModernButton tabSearch;
+        private ModernButton btnBackPlaylists;
+        private ModernButton btnClearHistory;
+        private Label lblDrawerInfo;
+        private ModernTrackList trackList;
+        private BufferedPanel footerPanel;
+        private BufferedPanel statusDot;
+        private Label lblFooterStatus;
+        private ModernButton btnAutoplay;
+        private ModernButton btnTerminal;
+
+        private NotifyIcon trayIcon;
+        private ToolStripMenuItem menuDynamicColors;
+        private ToolTip tip;
+        private Timer pollTimer;
+
+        // --- State ---
+        private bool isExpanded = false;
+        private bool isPlaying = false;
+        private bool isShuffle = false;
+        private bool isAutoplay = true;
+        private bool isMuted = false;
+        private float lastNonMuteVol = 0.8f;
+        private bool allowExit = false;
+        private bool backendOnline = false;
+        private bool startedBackendMyself = false;
+        private bool loginInProgress = false;
+        private const string TokenFileName = "d420a117a32841c2b3474932e49fb54b_token.json";
+
+        private bool IsPortableConfigMode()
+        {
+            return Directory.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "config"));
+        }
+
+        private string GetPortableConfigDir()
+        {
+            return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "config");
+        }
+
+        private string GetPortableCacheDir()
+        {
+            string dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "cache");
+            try { if (IsPortableConfigMode() && !Directory.Exists(dir)) Directory.CreateDirectory(dir); } catch { }
+            return dir;
+        }
+
+        private string GetActiveCacheDir()
+        {
+            if (IsPortableConfigMode()) return GetPortableCacheDir();
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache", "spotify-player");
+        }
+
+        private string GetBackendCliArgs()
+        {
+            if (IsPortableConfigMode())
+            {
+                return string.Format("-c \"{0}\" -C \"{1}\"", GetPortableConfigDir(), GetPortableCacheDir());
+            }
+            return "";
+        }
+
+        private string ResolveSpotifyPlayerExe()
+        {
+            string local = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "spotify_player.exe");
+            if (File.Exists(local)) return local;
+
+            string winget = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                @"Microsoft\WinGet\Packages\aome510.spotify-player_Microsoft.Winget.Source_8wekyb3d8bbwe\spotify_player.exe");
+            if (File.Exists(winget)) return winget;
+
+            string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+            string[] dirs = pathEnv.Split(Path.PathSeparator);
+            for (int i = 0; i < dirs.Length; i++)
+            {
+                string d = dirs[i].Trim();
+                if (string.IsNullOrEmpty(d)) continue;
+                try
+                {
+                    string cand = Path.Combine(d, "spotify_player.exe");
+                    if (File.Exists(cand)) return cand;
+                }
+                catch { }
+            }
+            return local;
+        }
+        private string activeTab = "playlists"; // playlists | liked | recent | search
+        private string currentTrackUri = "";
+        private string lastArtUrl = "";
+        private int currentDurationMs = 0;
+        private DateTime lastVolWrite = DateTime.MinValue;
+
+        private List<MediaItem> cachedPlaylists = new List<MediaItem>();
+        private List<MediaItem> cachedLiked = new List<MediaItem>();
+        private List<MediaItem> cachedRecent = new List<MediaItem>();
+        private List<MediaItem> cachedSearch = new List<MediaItem>();
+        private List<string> recentSearches = new List<string>();
+        private bool showingRecentSearches = false;
+
+        private readonly string settingsPath;
+        private readonly string recentSearchesPath;
+
+        public OverlayForm()
+        {
+            settingsPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "overlay_settings.txt");
+            recentSearchesPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "recent_searches.txt");
+            LoadRecentSearches();
+
+            fontTrack = new Font("Segoe UI Semibold", 10.2f, FontStyle.Bold);
+            fontArtist = new Font("Segoe UI", 8.6f, FontStyle.Regular);
+            fontTime = new Font("Consolas", 7.6f, FontStyle.Regular);
+            fontSearch = new Font("Segoe UI", 9.4f, FontStyle.Regular);
+            fontPlaceholder = new Font("Segoe UI", 9.1f, FontStyle.Regular);
+            fontTab = new Font("Segoe UI Semibold", 8.4f, FontStyle.Bold);
+            fontBtnSmall = new Font("Segoe UI Semibold", 7.9f, FontStyle.Bold);
+            fontBtnBold = new Font("Segoe UI Semibold", 8.5f, FontStyle.Bold);
+            fontDrawerInfo = new Font("Segoe UI Semibold", 8.4f, FontStyle.Regular);
+            fontFooter = new Font("Segoe UI", 8.0f, FontStyle.Regular);
+
+            this.Text = "Spotify Lite";
+            this.FormBorderStyle = FormBorderStyle.None;
+            this.TopMost = true;
+            this.ShowInTaskbar = false;
+            this.Width = W;
+            this.Height = H_COMPACT;
+            this.BackColor = bgMain;
+            this.Opacity = 0.96;
+            this.DoubleBuffered = true;
+            this.SetStyle(ControlStyles.ResizeRedraw, true);
+            this.Font = fontArtist;
+
+            this.StartPosition = FormStartPosition.Manual;
+            LoadWindowPosition();
+
+            try
+            {
+                string icoPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "SpotifyLite.ico");
+                if (File.Exists(icoPath)) this.Icon = new Icon(icoPath);
+            }
+            catch { }
+
+            tip = new ToolTip();
+            tip.AutoPopDelay = 4000;
+            tip.InitialDelay = 450;
+
+            BuildHeader();
+            BuildDrawer();
+            BuildTray();
+            ApplyRoundedRegion();
+
+            this.Paint += OverlayForm_Paint;
+            this.MouseDown += DragWindow_MouseDown;
+            this.LocationChanged += delegate { SaveWindowPosition(); };
+            this.Load += delegate
+            {
+                RegisterHotKey(this.Handle, HOTKEY_ID, MOD_ALT, VK_M);
+                Application.AddMessageFilter(this);
+                EnsureHiddenBackendRunning();
+                SyncBackendVolume();
+                PollNowPlayingAsync();
+            };
+            this.FormClosing += delegate(object s, FormClosingEventArgs e)
+            {
+                SaveWindowPosition();
+                if (!allowExit && e.CloseReason == CloseReason.UserClosing)
+                {
+                    e.Cancel = true;
+                    this.Hide();
+                }
+                else
+                {
+                    Application.RemoveMessageFilter(this);
+                    UnregisterHotKey(this.Handle, HOTKEY_ID);
+                    if (startedBackendMyself) StopBackend();
+                    if (trayIcon != null) trayIcon.Visible = false;
+                }
+            };
+
+            pollTimer = new Timer();
+            pollTimer.Interval = 1800;
+            pollTimer.Tick += delegate { PollNowPlayingAsync(); };
+            pollTimer.Start();
+        }
+
+        public bool PreFilterMessage(ref Message m)
+        {
+            if (m.Msg == WM_MOUSEWHEEL && this.Visible && isExpanded && trackList != null && trackList.IsHandleCreated)
+            {
+                Point pt = trackList.PointToClient(Cursor.Position);
+                if (trackList.ClientRectangle.Contains(pt))
+                {
+                    int delta = (short)((m.WParam.ToInt64() >> 16) & 0xFFFF);
+                    trackList.HandleWheelDelta(delta);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= 0x00000080; // WS_EX_TOOLWINDOW
+                return cp;
+            }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HOTKEY_ID)
+            {
+                ToggleVisibility();
+            }
+            else if (Program.WM_SHOW_EXISTING != 0 && m.Msg == (int)Program.WM_SHOW_EXISTING)
+            {
+                if (!this.Visible) this.Show();
+                this.TopMost = true;
+                this.Activate();
+            }
+            base.WndProc(ref m);
+        }
+
+        private void LoadWindowPosition()
+        {
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            int x = wa.Right - this.Width - 20;
+            int y = wa.Top + 18;
+            try
+            {
+                if (File.Exists(settingsPath))
+                {
+                    string[] parts = File.ReadAllText(settingsPath).Trim().Split(',');
+                    if (parts.Length == 2)
+                    {
+                        int sx, sy;
+                        if (int.TryParse(parts[0], out sx) && int.TryParse(parts[1], out sy))
+                        {
+                            Rectangle test = new Rectangle(sx, sy, 80, 40);
+                            bool onScreen = false;
+                            foreach (Screen sc in Screen.AllScreens)
+                            {
+                                if (sc.WorkingArea.IntersectsWith(test)) { onScreen = true; break; }
+                            }
+                            if (onScreen) { x = sx; y = sy; }
+                        }
+                    }
+                }
+            }
+            catch { }
+            this.Location = new Point(x, y);
+        }
+
+        private void SaveWindowPosition()
+        {
+            try
+            {
+                if (this.Visible)
+                {
+                    File.WriteAllText(settingsPath, this.Left + "," + this.Top);
+                }
+            }
+            catch { }
+        }
+
+        private void ApplyRoundedRegion()
+        {
+            Region oldRegion = this.Region;
+            using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(0, 0, this.Width, this.Height), 16f))
+            {
+                this.Region = new Region(path);
+            }
+            if (oldRegion != null) oldRegion.Dispose();
+        }
+
+        private void OverlayForm_Paint(object sender, PaintEventArgs e)
+        {
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(0.5f, 0.5f, this.Width - 1f, this.Height - 1f), 16f))
+            using (Pen p = new Pen(borderOuter, 1f))
+            {
+                e.Graphics.DrawPath(p, path);
+            }
+        }
+
+        private void BuildHeader()
+        {
+            headerPanel = new BufferedPanel();
+            headerPanel.Location = new Point(0, 0);
+            headerPanel.Size = new Size(W, H_COMPACT);
+            headerPanel.BackColor = Color.Transparent;
+            headerPanel.MouseDown += DragWindow_MouseDown;
+            headerPanel.Paint += delegate(object s, PaintEventArgs e)
+            {
+                // Subtle ambient glow from the current album's dominant color
+                using (LinearGradientBrush glow = new LinearGradientBrush(
+                    new Point(0, 0),
+                    new Point(0, H_COMPACT),
+                    Color.FromArgb(46, currentAccent.R, currentAccent.G, currentAccent.B),
+                    Color.FromArgb(0, currentAccent.R, currentAccent.G, currentAccent.B)))
+                {
+                    e.Graphics.FillRectangle(glow, 0, 0, W, H_COMPACT);
+                }
+            };
+
+            // Row 1: Anti-Aliased Rounded Album Art + Title/Artist + Action buttons
+            picArt = new RoundedAlbumArt();
+            picArt.Location = new Point(14, 13);
+            picArt.Size = new Size(48, 48);
+            picArt.Cursor = Cursors.SizeAll;
+            picArt.MouseDown += DragWindow_MouseDown;
+
+            lblTrack = new Label();
+            lblTrack.Text = "Spotify Lite";
+            lblTrack.UseMnemonic = false;
+            lblTrack.ForeColor = textPrimary;
+            lblTrack.BackColor = Color.Transparent;
+            lblTrack.Font = fontTrack;
+            lblTrack.Location = new Point(72, 14);
+            lblTrack.Size = new Size(292, 22);
+            lblTrack.AutoEllipsis = true;
+            lblTrack.Cursor = Cursors.SizeAll;
+            lblTrack.MouseDown += DragWindow_MouseDown;
+
+            lblArtist = new Label();
+            lblArtist.Text = "Bereit • Klicke auf die Lupe";
+            lblArtist.UseMnemonic = false;
+            lblArtist.ForeColor = textMuted;
+            lblArtist.BackColor = Color.Transparent;
+            lblArtist.Font = fontArtist;
+            lblArtist.Location = new Point(72, 37);
+            lblArtist.Size = new Size(292, 18);
+            lblArtist.AutoEllipsis = true;
+            lblArtist.Cursor = Cursors.SizeAll;
+            lblArtist.MouseDown += DragWindow_MouseDown;
+
+            btnExpand = new ModernButton();
+            btnExpand.Glyph = "🔍";
+            btnExpand.Location = new Point(376, 16);
+            btnExpand.Size = new Size(32, 32);
+            btnExpand.CornerRadius = 9;
+            btnExpand.BaseBack = bgSurface;
+            btnExpand.BorderNormal = Color.FromArgb(38, 43, 40);
+            btnExpand.ForeNormal = textPrimary;
+            btnExpand.Click += delegate { ToggleDrawer(); };
+            tip.SetToolTip(btnExpand, "Suche & Playlists ein-/ausklappen");
+
+            btnHide = new ModernButton();
+            btnHide.Glyph = "✕";
+            btnHide.Location = new Point(414, 16);
+            btnHide.Size = new Size(30, 32);
+            btnHide.CornerRadius = 9;
+            btnHide.BaseBack = Color.Transparent;
+            btnHide.HoverBack = Color.FromArgb(46, 34, 34);
+            btnHide.ForeNormal = textMuted;
+            btnHide.ForeHover = Color.FromArgb(245, 130, 130);
+            btnHide.Click += delegate { this.Hide(); };
+            tip.SetToolTip(btnHide, "Ausblenden (Alt+M zum Anzeigen)");
+
+            // Row 2: Progress Bar (left) + Playback Controls + Volume (single balanced bar)
+            lblTimeCur = new Label();
+            lblTimeCur.Text = "0:00";
+            lblTimeCur.ForeColor = textDim;
+            lblTimeCur.BackColor = Color.Transparent;
+            lblTimeCur.Font = fontTime;
+            lblTimeCur.TextAlign = ContentAlignment.MiddleRight;
+            lblTimeCur.Location = new Point(10, 69);
+            lblTimeCur.Size = new Size(34, 14);
+
+            seekSlider = new ModernSlider();
+            seekSlider.Location = new Point(44, 67);
+            seekSlider.Size = new Size(154, 18);
+            seekSlider.BarHeight = 4;
+            seekSlider.ValueChangedByUser += delegate(object s, float v)
+            {
+                if (currentDurationMs > 0)
+                {
+                    int targetMs = (int)(currentDurationMs * v);
+                    lblTimeCur.Text = FormatMs(targetMs);
+                    SeekToAsync(targetMs);
+                }
+            };
+
+            lblTimeDur = new Label();
+            lblTimeDur.Text = "0:00";
+            lblTimeDur.ForeColor = textDim;
+            lblTimeDur.BackColor = Color.Transparent;
+            lblTimeDur.Font = fontTime;
+            lblTimeDur.TextAlign = ContentAlignment.MiddleLeft;
+            lblTimeDur.Location = new Point(200, 69);
+            lblTimeDur.Size = new Size(34, 14);
+
+            btnShuffle = new ModernButton();
+            btnShuffle.Glyph = "🔀";
+            btnShuffle.Location = new Point(238, 61);
+            btnShuffle.Size = new Size(26, 28);
+            btnShuffle.CornerRadius = 8;
+            btnShuffle.ForeNormal = textMuted;
+            btnShuffle.ForeHover = textPrimary;
+            btnShuffle.Click += delegate { ToggleShuffleAsync(); };
+            tip.SetToolTip(btnShuffle, "Zufallswiedergabe (Shuffle)");
+
+            btnPrev = new ModernButton();
+            btnPrev.Glyph = "⏮";
+            btnPrev.Location = new Point(267, 61);
+            btnPrev.Size = new Size(28, 28);
+            btnPrev.CornerRadius = 8;
+            btnPrev.Click += delegate { ApiControlAsync("POST", "https://api.spotify.com/v1/me/player/previous", VK_MEDIA_PREV_TRACK); };
+            tip.SetToolTip(btnPrev, "Vorheriger Song");
+
+            btnPlay = new ModernButton();
+            btnPlay.Glyph = "▶";
+            btnPlay.IsCircle = true;
+            btnPlay.IsPrimary = true;
+            btnPlay.Location = new Point(299, 58);
+            btnPlay.Size = new Size(34, 34);
+            btnPlay.Click += delegate
+            {
+                string ep = isPlaying
+                    ? "https://api.spotify.com/v1/me/player/pause"
+                    : "https://api.spotify.com/v1/me/player/play";
+                ApiControlAsync("PUT", ep, VK_MEDIA_PLAY_PAUSE);
+            };
+            tip.SetToolTip(btnPlay, "Play / Pause");
+
+            btnNext = new ModernButton();
+            btnNext.Glyph = "⏭";
+            btnNext.Location = new Point(337, 61);
+            btnNext.Size = new Size(28, 28);
+            btnNext.CornerRadius = 8;
+            btnNext.Click += delegate { ApiControlAsync("POST", "https://api.spotify.com/v1/me/player/next", VK_MEDIA_NEXT_TRACK); };
+            tip.SetToolTip(btnNext, "Nächster Song");
+
+            btnMute = new ModernButton();
+            btnMute.Glyph = "🔊";
+            btnMute.Location = new Point(370, 62);
+            btnMute.Size = new Size(24, 26);
+            btnMute.CornerRadius = 7;
+            btnMute.ForeNormal = textMuted;
+            btnMute.ForeHover = textPrimary;
+            btnMute.Click += delegate { ToggleMute(); };
+            tip.SetToolTip(btnMute, "Spotify stummschalten");
+
+            volSlider = new ModernSlider();
+            volSlider.Location = new Point(394, 67);
+            volSlider.Size = new Size(52, 18);
+            volSlider.BarHeight = 4;
+            volSlider.AlwaysShowThumb = true;
+            volSlider.Value = 0.8f;
+            volSlider.ValueChangedByUser += delegate(object s, float v)
+            {
+                lastVolWrite = DateTime.UtcNow;
+                isMuted = (v <= 0.01f);
+                if (!isMuted) lastNonMuteVol = v;
+                btnMute.Glyph = isMuted ? "🔇" : (v < 0.45f ? "🔉" : "🔊");
+                btnMute.Invalidate();
+                AudioMixerHelper.SetAppVolume("spotify_player", v);
+            };
+            tip.SetToolTip(volSlider, "Lautstärke (nur Spotify)");
+
+            headerPanel.Controls.Add(picArt);
+            headerPanel.Controls.Add(lblTrack);
+            headerPanel.Controls.Add(lblArtist);
+            headerPanel.Controls.Add(btnExpand);
+            headerPanel.Controls.Add(btnHide);
+            headerPanel.Controls.Add(lblTimeCur);
+            headerPanel.Controls.Add(seekSlider);
+            headerPanel.Controls.Add(lblTimeDur);
+            headerPanel.Controls.Add(btnShuffle);
+            headerPanel.Controls.Add(btnPrev);
+            headerPanel.Controls.Add(btnPlay);
+            headerPanel.Controls.Add(btnNext);
+            headerPanel.Controls.Add(btnMute);
+            headerPanel.Controls.Add(volSlider);
+
+            this.Controls.Add(headerPanel);
+        }
+
+        private void BuildDrawer()
+        {
+            drawerPanel = new BufferedPanel();
+            drawerPanel.Location = new Point(0, H_COMPACT);
+            drawerPanel.Size = new Size(W, H_EXPANDED - H_COMPACT);
+            drawerPanel.BackColor = Color.Transparent;
+            drawerPanel.Visible = false;
+            drawerPanel.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (Pen p = new Pen(borderInner, 1f))
+                {
+                    e.Graphics.DrawLine(p, 14, 0, W - 14, 0);
+                }
+            };
+
+            // Anti-aliased rounded search pill container
+            searchWrap = new RoundedSearchBox();
+            searchWrap.Location = new Point(14, 12);
+            searchWrap.Size = new Size(W - 28, 36);
+
+            txtSearch = new TextBox();
+            txtSearch.BorderStyle = BorderStyle.None;
+            txtSearch.BackColor = bgInput;
+            txtSearch.ForeColor = textPrimary;
+            txtSearch.Font = fontSearch;
+            txtSearch.Location = new Point(32, 9);
+            txtSearch.Size = new Size(W - 172, 20);
+            txtSearch.TextChanged += delegate
+            {
+                bool empty = string.IsNullOrEmpty(txtSearch.Text);
+                lblSearchPlaceholder.Visible = empty && !txtSearch.Focused;
+                btnClearSearch.Visible = !empty;
+            };
+            txtSearch.GotFocus += delegate
+            {
+                lblSearchPlaceholder.Visible = false;
+                searchWrap.IsFocused = true;
+                searchWrap.Invalidate();
+            };
+            txtSearch.LostFocus += delegate
+            {
+                lblSearchPlaceholder.Visible = string.IsNullOrEmpty(txtSearch.Text);
+                searchWrap.IsFocused = false;
+                searchWrap.Invalidate();
+            };
+            txtSearch.KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Enter)
+                {
+                    e.SuppressKeyPress = true;
+                    RunSearchAsync(txtSearch.Text.Trim());
+                }
+                else if (e.KeyCode == Keys.Escape)
+                {
+                    e.SuppressKeyPress = true;
+                    ToggleDrawer();
+                }
+            };
+
+            lblSearchPlaceholder = new Label();
+            lblSearchPlaceholder.Text = "Song oder Künstler suchen...";
+            lblSearchPlaceholder.ForeColor = textDim;
+            lblSearchPlaceholder.BackColor = bgInput;
+            lblSearchPlaceholder.Font = fontPlaceholder;
+            lblSearchPlaceholder.Location = new Point(32, 9);
+            lblSearchPlaceholder.Size = new Size(220, 18);
+            lblSearchPlaceholder.Cursor = Cursors.IBeam;
+            lblSearchPlaceholder.Click += delegate { txtSearch.Focus(); };
+
+            btnClearSearch = new ModernButton();
+            btnClearSearch.Glyph = "×";
+            btnClearSearch.Location = new Point(searchWrap.Width - 102, 6);
+            btnClearSearch.Size = new Size(24, 24);
+            btnClearSearch.CornerRadius = 12;
+            btnClearSearch.IsCircle = true;
+            btnClearSearch.ForeNormal = textMuted;
+            btnClearSearch.ForeHover = textPrimary;
+            btnClearSearch.Visible = false;
+            btnClearSearch.Click += delegate
+            {
+                txtSearch.Text = "";
+                cachedSearch = new List<MediaItem>();
+                if (activeTab == "search") ShowRecentSearches();
+                txtSearch.Focus();
+            };
+
+            btnSearchGo = new ModernButton();
+            btnSearchGo.Glyph = "Suchen";
+            btnSearchGo.IsPrimary = true;
+            btnSearchGo.CornerRadius = 8;
+            btnSearchGo.Location = new Point(searchWrap.Width - 73, 5);
+            btnSearchGo.Size = new Size(68, 26);
+            btnSearchGo.GlyphFont = fontBtnBold;
+            btnSearchGo.Click += delegate { RunSearchAsync(txtSearch.Text.Trim()); };
+
+            searchWrap.Controls.Add(txtSearch);
+            searchWrap.Controls.Add(lblSearchPlaceholder);
+            searchWrap.Controls.Add(btnClearSearch);
+            searchWrap.Controls.Add(btnSearchGo);
+            lblSearchPlaceholder.BringToFront();
+
+            // Balanced Pill Tabs (14 .. 444 aligned with searchWrap & trackList)
+            tabPlaylists = MakeTab("Playlists", 14, 58, 96, true);
+            tabPlaylists.Click += delegate { SwitchTab("playlists"); };
+
+            tabLiked = MakeTab("Lieblingssongs", 118, 58, 128, false);
+            tabLiked.Click += delegate { SwitchTab("liked"); };
+
+            tabRecent = MakeTab("Zuletzt", 254, 58, 94, false);
+            tabRecent.Click += delegate { SwitchTab("recent"); };
+
+            tabSearch = MakeTab("Suche", 356, 58, 88, false);
+            tabSearch.Click += delegate { SwitchTab("search"); };
+
+            // Back button + sub-header
+            btnBackPlaylists = new ModernButton();
+            btnBackPlaylists.Glyph = "← Zurück";
+            btnBackPlaylists.Location = new Point(14, 94);
+            btnBackPlaylists.Size = new Size(78, 24);
+            btnBackPlaylists.CornerRadius = 7;
+            btnBackPlaylists.BaseBack = bgSurface;
+            btnBackPlaylists.BorderNormal = Color.FromArgb(38, 43, 40);
+            btnBackPlaylists.ForeNormal = accentGreen;
+            btnBackPlaylists.GlyphFont = fontBtnSmall;
+            btnBackPlaylists.Visible = false;
+            btnBackPlaylists.Click += delegate { ShowPlaylistsList(); };
+
+            btnClearHistory = new ModernButton();
+            btnClearHistory.Glyph = "Leeren";
+            btnClearHistory.Location = new Point(W - 76, 94);
+            btnClearHistory.Size = new Size(62, 24);
+            btnClearHistory.CornerRadius = 7;
+            btnClearHistory.BaseBack = bgSurface;
+            btnClearHistory.BorderNormal = Color.FromArgb(38, 43, 40);
+            btnClearHistory.ForeNormal = textMuted;
+            btnClearHistory.ForeHover = textPrimary;
+            btnClearHistory.GlyphFont = fontBtnSmall;
+            btnClearHistory.Visible = false;
+            btnClearHistory.Click += delegate { ClearRecentSearches(); ShowRecentSearches(); };
+            tip.SetToolTip(btnClearHistory, "Alle letzten Suchanfragen löschen");
+
+            lblDrawerInfo = new Label();
+            lblDrawerInfo.Text = "Deine Playlists";
+            lblDrawerInfo.UseMnemonic = false;
+            lblDrawerInfo.ForeColor = textMuted;
+            lblDrawerInfo.BackColor = Color.Transparent;
+            lblDrawerInfo.Font = fontDrawerInfo;
+            lblDrawerInfo.Location = new Point(16, 97);
+            lblDrawerInfo.Size = new Size(W - 32, 18);
+            lblDrawerInfo.AutoEllipsis = true;
+
+            // Custom 100% Double-Buffered Track List (zero flicker, custom dark thin scrollbar)
+            trackList = new ModernTrackList();
+            trackList.Location = new Point(12, 122);
+            trackList.Size = new Size(W - 24, 284);
+            trackList.ItemActivated += TrackList_ItemActivated;
+
+            // Clean Footer
+            footerPanel = new BufferedPanel();
+            footerPanel.Location = new Point(0, drawerPanel.Height - 38);
+            footerPanel.Size = new Size(W, 38);
+            footerPanel.BackColor = Color.Transparent;
+            footerPanel.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (Pen p = new Pen(borderInner, 1f))
+                {
+                    e.Graphics.DrawLine(p, 14, 0, W - 14, 0);
+                }
+            };
+
+            statusDot = new BufferedPanel();
+            statusDot.Location = new Point(16, 15);
+            statusDot.Size = new Size(8, 8);
+            statusDot.BackColor = Color.Transparent;
+            statusDot.Paint += delegate(object s, PaintEventArgs e)
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                using (SolidBrush b = new SolidBrush(backendOnline ? currentAccent : textDim))
+                {
+                    e.Graphics.FillEllipse(b, 0, 0, 7, 7);
+                }
+            };
+
+            lblFooterStatus = new Label();
+            lblFooterStatus.Text = "Verbinde...  •  Alt+M";
+            lblFooterStatus.UseMnemonic = false;
+            lblFooterStatus.ForeColor = textDim;
+            lblFooterStatus.BackColor = Color.Transparent;
+            lblFooterStatus.Font = fontFooter;
+            lblFooterStatus.Location = new Point(29, 11);
+            lblFooterStatus.Size = new Size(224, 18);
+            lblFooterStatus.AutoEllipsis = true;
+
+            btnAutoplay = new ModernButton();
+            btnAutoplay.Glyph = "∞ Autoplay";
+            btnAutoplay.Location = new Point(W - 198, 7);
+            btnAutoplay.Size = new Size(90, 24);
+            btnAutoplay.CornerRadius = 12;
+            btnAutoplay.BaseBack = bgSurface;
+            btnAutoplay.BorderNormal = Color.FromArgb(38, 43, 40);
+            btnAutoplay.ActiveBack = accentGreen;
+            btnAutoplay.IsActive = isAutoplay;
+            btnAutoplay.GlyphFont = fontBtnSmall;
+            btnAutoplay.Click += delegate
+            {
+                isAutoplay = !isAutoplay;
+                btnAutoplay.IsActive = isAutoplay;
+                btnAutoplay.Invalidate();
+                lblFooterStatus.Text = isAutoplay ? "Autoplay an (ähnliche Songs)" : "Autoplay aus";
+            };
+            tip.SetToolTip(btnAutoplay, "Ähnliche Lieder nach Suchtreffern automatisch abspielen");
+
+            btnTerminal = new ModernButton();
+            btnTerminal.Glyph = "↻ Engine";
+            btnTerminal.Location = new Point(W - 102, 7);
+            btnTerminal.Size = new Size(88, 24);
+            btnTerminal.CornerRadius = 8;
+            btnTerminal.BaseBack = bgSurface;
+            btnTerminal.BorderNormal = Color.FromArgb(38, 43, 40);
+            btnTerminal.ForeNormal = accentGreen;
+            btnTerminal.GlyphFont = fontBtnSmall;
+            btnTerminal.Click += delegate
+            {
+                if (string.IsNullOrEmpty(ReadAccessToken())) StartInteractiveLogin();
+                else RestartHiddenBackend();
+            };
+            tip.SetToolTip(btnTerminal, "Audio-Engine neu starten / Spotify Login");
+
+            footerPanel.Controls.Add(statusDot);
+            footerPanel.Controls.Add(lblFooterStatus);
+            footerPanel.Controls.Add(btnAutoplay);
+            footerPanel.Controls.Add(btnTerminal);
+
+            drawerPanel.Controls.Add(searchWrap);
+            drawerPanel.Controls.Add(tabPlaylists);
+            drawerPanel.Controls.Add(tabLiked);
+            drawerPanel.Controls.Add(tabRecent);
+            drawerPanel.Controls.Add(tabSearch);
+            drawerPanel.Controls.Add(btnBackPlaylists);
+            drawerPanel.Controls.Add(btnClearHistory);
+            drawerPanel.Controls.Add(lblDrawerInfo);
+            drawerPanel.Controls.Add(trackList);
+            drawerPanel.Controls.Add(footerPanel);
+
+            this.Controls.Add(drawerPanel);
+        }
+
+        private ModernButton MakeTab(string text, int x, int y, int width, bool active)
+        {
+            ModernButton b = new ModernButton();
+            b.Glyph = text;
+            b.Location = new Point(x, y);
+            b.Size = new Size(width, 28);
+            b.CornerRadius = 14;
+            b.BaseBack = bgSurface;
+            b.BorderNormal = Color.FromArgb(36, 41, 38);
+            b.ActiveBack = accentGreen;
+            b.HoverBack = bgCardHover;
+            b.ForeNormal = Color.FromArgb(204, 212, 208);
+            b.ForeHover = textPrimary;
+            b.IsActive = active;
+            b.GlyphFont = fontTab;
+            return b;
+        }
+
+        private void UpdateTabStyles()
+        {
+            tabPlaylists.IsActive = (activeTab == "playlists"); tabPlaylists.Invalidate();
+            tabLiked.IsActive = (activeTab == "liked"); tabLiked.Invalidate();
+            tabRecent.IsActive = (activeTab == "recent"); tabRecent.Invalidate();
+            tabSearch.IsActive = (activeTab == "search"); tabSearch.Invalidate();
+        }
+
+        private void ApplyAccentColor(Color accent)
+        {
+            if (accent.ToArgb() == currentAccent.ToArgb()) return;
+
+            currentAccent = accent;
+            currentAccentFg = GdiHelpers.ContrastingForeground(accent);
+            borderOuter = GdiHelpers.Mix(bgMain, accent, 0.24f);
+
+            Color hoverCol = GdiHelpers.ShiftLightness(accent, 0.06f);
+            Color pressCol = GdiHelpers.ShiftLightness(accent, -0.07f);
+
+            picArt.AccentColor = accent;
+            picArt.Invalidate();
+
+            ModernButton[] primaryButtons = new ModernButton[] { btnPlay, btnSearchGo };
+            for (int i = 0; i < primaryButtons.Length; i++)
+            {
+                primaryButtons[i].PrimaryBack = accent;
+                primaryButtons[i].PrimaryHoverBack = hoverCol;
+                primaryButtons[i].PrimaryPressBack = pressCol;
+                primaryButtons[i].ForeActive = currentAccentFg;
+                primaryButtons[i].Invalidate();
+            }
+
+            ModernButton[] activeButtons = new ModernButton[] {
+                btnExpand, btnShuffle, btnAutoplay, tabPlaylists, tabLiked, tabRecent, tabSearch
+            };
+            for (int i = 0; i < activeButtons.Length; i++)
+            {
+                activeButtons[i].ActiveBack = accent;
+                activeButtons[i].ActiveHoverBack = hoverCol;
+                activeButtons[i].ActivePressBack = pressCol;
+                activeButtons[i].ForeActive = currentAccentFg;
+                activeButtons[i].Invalidate();
+            }
+
+            btnBackPlaylists.ForeNormal = accent;
+            btnBackPlaylists.Invalidate();
+            btnTerminal.ForeNormal = accent;
+            btnTerminal.Invalidate();
+
+            searchWrap.BorderFocus = accent;
+            searchWrap.Invalidate();
+
+            seekSlider.FillColor = accent;
+            seekSlider.FillHoverColor = hoverCol;
+            seekSlider.Invalidate();
+
+            volSlider.FillColor = accent;
+            volSlider.FillHoverColor = hoverCol;
+            volSlider.Invalidate();
+
+            trackList.SetAccentColor(accent, currentAccentFg);
+            statusDot.Invalidate();
+            headerPanel.Invalidate();
+            this.Invalidate();
+        }
+
+        private void LoadRecentSearches()
+        {
+            recentSearches.Clear();
+            try
+            {
+                if (!File.Exists(recentSearchesPath)) return;
+                string[] lines = File.ReadAllLines(recentSearchesPath, Encoding.UTF8);
+                for (int i = 0; i < lines.Length && recentSearches.Count < 10; i++)
+                {
+                    string q = lines[i] != null ? lines[i].Trim() : "";
+                    if (string.IsNullOrEmpty(q)) continue;
+                    bool exists = false;
+                    for (int j = 0; j < recentSearches.Count; j++)
+                    {
+                        if (string.Equals(recentSearches[j], q, StringComparison.OrdinalIgnoreCase))
+                        {
+                            exists = true;
+                            break;
+                        }
+                    }
+                    if (!exists) recentSearches.Add(q);
+                }
+            }
+            catch { }
+        }
+
+        private void SaveRecentSearches()
+        {
+            try
+            {
+                File.WriteAllLines(recentSearchesPath, recentSearches.ToArray(), Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        private void AddRecentSearch(string query)
+        {
+            if (string.IsNullOrEmpty(query)) return;
+            string q = query.Trim();
+            if (string.IsNullOrEmpty(q)) return;
+
+            for (int i = recentSearches.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(recentSearches[i], q, StringComparison.OrdinalIgnoreCase))
+                {
+                    recentSearches.RemoveAt(i);
+                }
+            }
+            recentSearches.Insert(0, q);
+            while (recentSearches.Count > 10) recentSearches.RemoveAt(recentSearches.Count - 1);
+            SaveRecentSearches();
+        }
+
+        private void RemoveRecentSearch(string query)
+        {
+            for (int i = recentSearches.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(recentSearches[i], query, StringComparison.OrdinalIgnoreCase))
+                {
+                    recentSearches.RemoveAt(i);
+                }
+            }
+            SaveRecentSearches();
+        }
+
+        private void ClearRecentSearches()
+        {
+            recentSearches.Clear();
+            SaveRecentSearches();
+        }
+
+        private void ShowRecentSearches()
+        {
+            showingRecentSearches = true;
+            List<MediaItem> list = new List<MediaItem>();
+            for (int i = 0; i < recentSearches.Count; i++)
+            {
+                MediaItem mi = new MediaItem();
+                mi.IsRecentSearch = true;
+                mi.Title = recentSearches[i];
+                mi.Subtitle = "Letzte Suche";
+                mi.Duration = "×";
+                list.Add(mi);
+            }
+            btnClearHistory.Visible = (recentSearches.Count > 0);
+            SetDrawerHeader(recentSearches.Count > 0 ? "Letzte Suchanfragen" : "Suche", false);
+            lblDrawerInfo.Size = new Size(btnClearHistory.Visible ? (W - 98) : (W - 32), 18);
+            trackList.SetItems(list, "Gib oben einen Song oder Künstler ein...");
+            trackList.SetPlaybackState(currentTrackUri, isPlaying);
+        }
+
+        private void SetDrawerHeader(string text, bool showBack)
+        {
+            btnBackPlaylists.Visible = showBack;
+            if (!showingRecentSearches) btnClearHistory.Visible = false;
+            lblDrawerInfo.Location = new Point(showBack ? 98 : 16, 97);
+            lblDrawerInfo.Size = new Size(showBack ? (W - 114) : (W - 32), 18);
+            lblDrawerInfo.Text = text;
+        }
+
+        private void TrackList_ItemActivated(object sender, TrackClickEventArgs e)
+        {
+            if (e == null || e.Item == null) return;
+            MediaItem item = e.Item;
+
+            if (item.IsRecentSearch)
+            {
+                if (e.ClickedRightAction)
+                {
+                    RemoveRecentSearch(item.Title);
+                    ShowRecentSearches();
+                }
+                else
+                {
+                    txtSearch.Text = item.Title;
+                    txtSearch.SelectionStart = txtSearch.Text.Length;
+                    RunSearchAsync(item.Title);
+                }
+                return;
+            }
+
+            if (item.IsPlaylist)
+            {
+                LoadPlaylistTracksAsync(item.PlaylistId, item.Title, item.ContextUri);
+                return;
+            }
+
+            bool isNowPlaying = (!string.IsNullOrEmpty(currentTrackUri) && item.Uri == currentTrackUri);
+            if (isNowPlaying && e.ClickedBadge)
+            {
+                string ep = isPlaying
+                    ? "https://api.spotify.com/v1/me/player/pause"
+                    : "https://api.spotify.com/v1/me/player/play";
+                ApiControlAsync("PUT", ep, VK_MEDIA_PLAY_PAUSE);
+                return;
+            }
+            if (isNowPlaying && !isPlaying)
+            {
+                ApiControlAsync("PUT", "https://api.spotify.com/v1/me/player/play", VK_MEDIA_PLAY_PAUSE);
+                return;
+            }
+
+            PlayTrackAsync(item);
+        }
+
+        private void ToggleDrawer()
+        {
+            isExpanded = !isExpanded;
+            this.SuspendLayout();
+            drawerPanel.Visible = isExpanded;
+            this.Height = isExpanded ? H_EXPANDED : H_COMPACT;
+            ApplyRoundedRegion();
+            this.ResumeLayout(true);
+            this.Invalidate();
+
+            btnExpand.IsActive = isExpanded;
+            btnExpand.Invalidate();
+
+            if (isExpanded && cachedPlaylists.Count == 0 && activeTab == "playlists")
+            {
+                LoadPlaylistsAsync();
+            }
+            if (isExpanded)
+            {
+                trackList.SetPlaybackState(currentTrackUri, isPlaying);
+                this.Activate();
+                txtSearch.Focus();
+            }
+        }
+
+        private void SwitchTab(string tab)
+        {
+            activeTab = tab;
+            UpdateTabStyles();
+
+            if (tab == "playlists")
+            {
+                if (cachedPlaylists.Count > 0) ShowPlaylistsList();
+                else LoadPlaylistsAsync();
+            }
+            else if (tab == "liked")
+            {
+                if (cachedLiked.Count > 0) PopulateList(cachedLiked, "Deine Lieblingssongs (" + cachedLiked.Count + ")", false, "Keine Lieblingssongs gefunden");
+                else LoadLikedTracksAsync();
+            }
+            else if (tab == "recent")
+            {
+                if (cachedRecent.Count > 0) PopulateList(cachedRecent, "Zuletzt gespielt (" + cachedRecent.Count + ")", false, "Keine kürzlich gespielten Songs");
+                else LoadRecentTracksAsync();
+            }
+            else if (tab == "search")
+            {
+                if (cachedSearch.Count > 0 && !string.IsNullOrEmpty(txtSearch.Text.Trim()))
+                {
+                    showingRecentSearches = false;
+                    PopulateList(cachedSearch, "Suchergebnisse (" + cachedSearch.Count + ")", false, "Gib oben einen Song oder Künstler ein...");
+                }
+                else
+                {
+                    ShowRecentSearches();
+                }
+            }
+        }
+
+        private void ShowPlaylistsList()
+        {
+            showingRecentSearches = false;
+            PopulateList(cachedPlaylists, "Deine Playlists (" + cachedPlaylists.Count + ")", false, "Keine Playlists gefunden");
+        }
+
+        private void PopulateList(List<MediaItem> items, string headerText, bool showBack, string emptyMessage)
+        {
+            showingRecentSearches = false;
+            SetDrawerHeader(headerText, showBack);
+            trackList.SetItems(items, emptyMessage);
+            trackList.SetPlaybackState(currentTrackUri, isPlaying);
+        }
+
+        // --- Spotify Web API ---
+        private string ReadAccessToken()
+        {
+            List<string> candidates = new List<string>();
+            if (IsPortableConfigMode())
+            {
+                candidates.Add(Path.Combine(GetPortableCacheDir(), TokenFileName));
+            }
+            candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache", "spotify-player", TokenFileName));
+            candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ncspot", "rspotify_token.json"));
+
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                try
+                {
+                    if (!File.Exists(candidates[i])) continue;
+                    string json = File.ReadAllText(candidates[i], Encoding.UTF8);
+                    JavaScriptSerializer ser = new JavaScriptSerializer();
+                    Dictionary<string, object> dict = ser.Deserialize<Dictionary<string, object>>(json);
+                    if (dict != null && dict.ContainsKey("access_token") && dict["access_token"] != null)
+                    {
+                        return dict["access_token"].ToString();
+                    }
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        private string ApiRequest(string method, string url, string jsonBody)
+        {
+            string token = ReadAccessToken();
+            if (string.IsNullOrEmpty(token)) return null;
+
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.Method = method;
+            req.Headers.Add("Authorization", "Bearer " + token);
+            req.Timeout = 5000;
+
+            if (jsonBody != null)
+            {
+                byte[] data = Encoding.UTF8.GetBytes(jsonBody);
+                req.ContentType = "application/json";
+                req.ContentLength = data.Length;
+                using (Stream st = req.GetRequestStream()) st.Write(data, 0, data.Length);
+            }
+            else if (method == "POST" || method == "PUT")
+            {
+                req.ContentLength = 0;
+            }
+
+            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+            using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+            {
+                return sr.ReadToEnd();
+            }
+        }
+
+        private void SafeUi(Action action)
+        {
+            if (this.IsDisposed || !this.IsHandleCreated) return;
+            try { this.BeginInvoke(action); } catch { }
+        }
+
+        private void ApiControlAsync(string method, string url, byte fallbackKey)
+        {
+            Task.Run(delegate
+            {
+                try
+                {
+                    ApiRequest(method, url, null);
+                    System.Threading.Thread.Sleep(220);
+                    SafeUi(delegate { PollNowPlayingAsync(); });
+                }
+                catch
+                {
+                    SendMediaKey(fallbackKey);
+                }
+            });
+        }
+
+        private void SeekToAsync(int positionMs)
+        {
+            Task.Run(delegate
+            {
+                try
+                {
+                    ApiRequest("PUT", "https://api.spotify.com/v1/me/player/seek?position_ms=" + positionMs, null);
+                }
+                catch { }
+            });
+        }
+
+        private void ToggleShuffleAsync()
+        {
+            bool nextState = !isShuffle;
+            isShuffle = nextState;
+            btnShuffle.IsActive = nextState;
+            btnShuffle.Invalidate();
+            Task.Run(delegate
+            {
+                try
+                {
+                    ApiRequest("PUT", "https://api.spotify.com/v1/me/player/shuffle?state=" + (nextState ? "true" : "false"), null);
+                }
+                catch { }
+            });
+        }
+
+        private void ToggleMute()
+        {
+            if (isMuted)
+            {
+                isMuted = false;
+                volSlider.SetValue(lastNonMuteVol > 0.05f ? lastNonMuteVol : 0.7f);
+                AudioMixerHelper.SetAppVolume("spotify_player", volSlider.Value);
+            }
+            else
+            {
+                lastNonMuteVol = volSlider.Value > 0.05f ? volSlider.Value : 0.7f;
+                isMuted = true;
+                volSlider.SetValue(0f);
+                AudioMixerHelper.SetAppVolume("spotify_player", 0f);
+            }
+            lastVolWrite = DateTime.UtcNow;
+            btnMute.Glyph = isMuted ? "🔇" : (volSlider.Value < 0.45f ? "🔉" : "🔊");
+            btnMute.Invalidate();
+        }
+
+        private void PlayTrackAsync(MediaItem item)
+        {
+            lblFooterStatus.Text = "Starte: " + item.Title;
+            Task.Run(delegate
+            {
+                try
+                {
+                    JavaScriptSerializer ser = new JavaScriptSerializer();
+                    string body;
+                    if (!string.IsNullOrEmpty(item.ContextUri))
+                    {
+                        Dictionary<string, object> offset = new Dictionary<string, object>();
+                        offset["uri"] = item.Uri;
+                        Dictionary<string, object> payload = new Dictionary<string, object>();
+                        payload["context_uri"] = item.ContextUri;
+                        payload["offset"] = offset;
+                        body = ser.Serialize(payload);
+                    }
+                    else
+                    {
+                        Dictionary<string, object> payload = new Dictionary<string, object>();
+                        payload["uris"] = new string[] { item.Uri };
+                        body = ser.Serialize(payload);
+                    }
+
+                    try
+                    {
+                        ApiRequest("PUT", "https://api.spotify.com/v1/me/player/play", body);
+                    }
+                    catch
+                    {
+                        string deviceQuery = "";
+                        try
+                        {
+                            string devJson = ApiRequest("GET", "https://api.spotify.com/v1/me/player/devices", null);
+                            if (!string.IsNullOrEmpty(devJson))
+                            {
+                                Dictionary<string, object> dRoot = ser.Deserialize<Dictionary<string, object>>(devJson);
+                                IList devs = dRoot != null && dRoot.ContainsKey("devices") ? dRoot["devices"] as IList : null;
+                                if (devs != null)
+                                {
+                                    for (int i = 0; i < devs.Count; i++)
+                                    {
+                                        Dictionary<string, object> d = devs[i] as Dictionary<string, object>;
+                                        if (d == null) continue;
+                                        string dName = SafeStr(d, "name");
+                                        if (dName.IndexOf("Spotify Lite", StringComparison.OrdinalIgnoreCase) >= 0)
+                                        {
+                                            deviceQuery = "?device_id=" + Uri.EscapeDataString(SafeStr(d, "id"));
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        catch { }
+                        ApiRequest("PUT", "https://api.spotify.com/v1/me/player/play" + deviceQuery, body);
+                    }
+
+                    System.Threading.Thread.Sleep(300);
+                    SafeUi(delegate
+                    {
+                        currentTrackUri = item.Uri;
+                        isPlaying = true;
+                        trackList.SetPlaybackState(currentTrackUri, isPlaying);
+                        lblFooterStatus.Text = (isAutoplay && item.IsFromSearchOrLoose)
+                            ? "Lade ähnliche Songs..."
+                            : "Spotify Lite aktiv  •  Alt+M";
+                        PollNowPlayingAsync();
+                    });
+
+                    // Autoplay: if launched from Search / Liked / Recent, queue 5 similar tracks!
+                    if (isAutoplay && item.IsFromSearchOrLoose && !string.IsNullOrEmpty(item.Uri))
+                    {
+                        QueueRecommendations(item.Uri);
+                    }
+                }
+                catch (WebException wex)
+                {
+                    string errTxt = "Fehler beim Starten";
+                    try
+                    {
+                        if (wex.Response != null)
+                            errTxt = "Spotify Fehler " + (int)((HttpWebResponse)wex.Response).StatusCode;
+                    }
+                    catch { }
+                    SafeUi(delegate { lblFooterStatus.Text = errTxt; });
+                }
+                catch { }
+            });
+        }
+
+        private void LoadPlaylistsAsync()
+        {
+            SetDrawerHeader("Lade Playlists...", false);
+            trackList.ClearItems("Lade Playlists...");
+            Task.Run(delegate
+            {
+                List<MediaItem> list = new List<MediaItem>();
+                try
+                {
+                    string json = ApiRequest("GET", "https://api.spotify.com/v1/me/playlists?limit=50", null);
+                    if (!string.IsNullOrEmpty(json))
+                    {
+                        JavaScriptSerializer ser = new JavaScriptSerializer();
+                        Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(json);
+                        IList items = root != null && root.ContainsKey("items") ? root["items"] as IList : null;
+                        if (items != null)
+                        {
+                            for (int i = 0; i < items.Count; i++)
+                            {
+                                Dictionary<string, object> pl = items[i] as Dictionary<string, object>;
+                                if (pl == null) continue;
+                                MediaItem mi = new MediaItem();
+                                mi.IsPlaylist = true;
+                                mi.Title = SafeStr(pl, "name");
+                                mi.PlaylistId = SafeStr(pl, "id");
+                                mi.ContextUri = SafeStr(pl, "uri");
+                                Dictionary<string, object> owner = pl.ContainsKey("owner") ? pl["owner"] as Dictionary<string, object> : null;
+                                mi.Subtitle = owner != null ? "Playlist • " + SafeStr(owner, "display_name") : "Playlist";
+                                Dictionary<string, object> tracks = pl.ContainsKey("tracks") ? pl["tracks"] as Dictionary<string, object> : null;
+                                mi.Duration = tracks != null && tracks.ContainsKey("total") ? tracks["total"].ToString() + " Titel" : "";
+                                IList plImgs = pl.ContainsKey("images") ? pl["images"] as IList : null;
+                                if (plImgs != null && plImgs.Count > 0)
+                                {
+                                    Dictionary<string, object> bestImg = plImgs[plImgs.Count - 1] as Dictionary<string, object>;
+                                    if (bestImg != null) mi.ImageUrl = SafeStr(bestImg, "url");
+                                }
+                                list.Add(mi);
+                            }
+                        }
+                    }
+                }
+                catch { }
+
+                SafeUi(delegate
+                {
+                    cachedPlaylists = list;
+                    if (activeTab == "playlists") ShowPlaylistsList();
+                });
+            });
+        }
+
+        private void LoadPlaylistTracksAsync(string playlistId, string playlistName, string contextUri)
+        {
+            SetDrawerHeader("Lade " + playlistName + "...", true);
+            trackList.ClearItems("Lade Titel...");
+
+            Task.Run(delegate
+            {
+                List<MediaItem> list = new List<MediaItem>();
+                try
+                {
+                    string url = "https://api.spotify.com/v1/playlists/" + Uri.EscapeDataString(playlistId) + "/tracks?limit=100";
+                    string json = ApiRequest("GET", url, null);
+                    if (!string.IsNullOrEmpty(json))
+                    {
+                        JavaScriptSerializer ser = new JavaScriptSerializer();
+                        Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(json);
+                        IList items = root != null && root.ContainsKey("items") ? root["items"] as IList : null;
+                        if (items != null)
+                        {
+                            for (int i = 0; i < items.Count; i++)
+                            {
+                                Dictionary<string, object> wrap = items[i] as Dictionary<string, object>;
+                                if (wrap == null || !wrap.ContainsKey("track")) continue;
+                                MediaItem mi = ParseTrack(wrap["track"] as Dictionary<string, object>, contextUri, i);
+                                if (mi != null) list.Add(mi);
+                            }
+                        }
+                    }
+                }
+                catch { }
+
+                SafeUi(delegate
+                {
+                    PopulateList(list, playlistName + " (" + list.Count + " Titel)", true, "Diese Playlist ist leer");
+                });
+            });
+        }
+
+        private void LoadLikedTracksAsync()
+        {
+            SetDrawerHeader("Lade Lieblingssongs...", false);
+            trackList.ClearItems("Lade Lieblingssongs...");
+            Task.Run(delegate
+            {
+                List<MediaItem> list = new List<MediaItem>();
+                try
+                {
+                    string json = ApiRequest("GET", "https://api.spotify.com/v1/me/tracks?limit=50", null);
+                    if (!string.IsNullOrEmpty(json))
+                    {
+                        JavaScriptSerializer ser = new JavaScriptSerializer();
+                        Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(json);
+                        IList items = root != null && root.ContainsKey("items") ? root["items"] as IList : null;
+                        if (items != null)
+                        {
+                            for (int i = 0; i < items.Count; i++)
+                            {
+                                Dictionary<string, object> wrap = items[i] as Dictionary<string, object>;
+                                if (wrap == null || !wrap.ContainsKey("track")) continue;
+                                MediaItem mi = ParseTrack(wrap["track"] as Dictionary<string, object>, null, i);
+                                if (mi != null) list.Add(mi);
+                            }
+                        }
+                    }
+                }
+                catch { }
+
+                SafeUi(delegate
+                {
+                    cachedLiked = list;
+                    if (activeTab == "liked") PopulateList(list, "Deine Lieblingssongs (" + list.Count + ")", false, "Keine Lieblingssongs gefunden");
+                });
+            });
+        }
+
+        private void LoadRecentTracksAsync()
+        {
+            SetDrawerHeader("Lade zuletzt gespielte Songs...", false);
+            trackList.ClearItems("Lade Verlauf...");
+            Task.Run(delegate
+            {
+                List<MediaItem> list = new List<MediaItem>();
+                try
+                {
+                    string json = ApiRequest("GET", "https://api.spotify.com/v1/me/player/recently-played?limit=30", null);
+                    if (!string.IsNullOrEmpty(json))
+                    {
+                        JavaScriptSerializer ser = new JavaScriptSerializer();
+                        Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(json);
+                        IList items = root != null && root.ContainsKey("items") ? root["items"] as IList : null;
+                        if (items != null)
+                        {
+                            for (int i = 0; i < items.Count; i++)
+                            {
+                                Dictionary<string, object> wrap = items[i] as Dictionary<string, object>;
+                                if (wrap == null || !wrap.ContainsKey("track")) continue;
+                                MediaItem mi = ParseTrack(wrap["track"] as Dictionary<string, object>, null, i);
+                                if (mi != null) list.Add(mi);
+                            }
+                        }
+                    }
+                }
+                catch { }
+
+                SafeUi(delegate
+                {
+                    cachedRecent = list;
+                    if (activeTab == "recent") PopulateList(list, "Zuletzt gespielt (" + list.Count + ")", false, "Keine kürzlich gespielten Songs");
+                });
+            });
+        }
+
+        private void RunSearchAsync(string query)
+        {
+            if (string.IsNullOrEmpty(query)) return;
+            AddRecentSearch(query);
+            showingRecentSearches = false;
+            activeTab = "search";
+            UpdateTabStyles();
+            SetDrawerHeader("Suche nach \"" + query + "\"...", false);
+            trackList.ClearItems("Suche läuft...");
+
+            Task.Run(delegate
+            {
+                List<MediaItem> list = new List<MediaItem>();
+                try
+                {
+                    string url = "https://api.spotify.com/v1/search?type=track&limit=25&q=" + Uri.EscapeDataString(query);
+                    string json = ApiRequest("GET", url, null);
+                    if (!string.IsNullOrEmpty(json))
+                    {
+                        JavaScriptSerializer ser = new JavaScriptSerializer();
+                        Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(json);
+                        Dictionary<string, object> tracks = root != null && root.ContainsKey("tracks") ? root["tracks"] as Dictionary<string, object> : null;
+                        IList items = tracks != null && tracks.ContainsKey("items") ? tracks["items"] as IList : null;
+                        if (items != null)
+                        {
+                            for (int i = 0; i < items.Count; i++)
+                            {
+                                MediaItem mi = ParseTrack(items[i] as Dictionary<string, object>, null, i);
+                                if (mi != null) list.Add(mi);
+                            }
+                        }
+                    }
+                }
+                catch { }
+
+                SafeUi(delegate
+                {
+                    cachedSearch = list;
+                    PopulateList(list, "Suche: \"" + query + "\" (" + list.Count + ")", false, "Keine Ergebnisse für \"" + query + "\"");
+                });
+            });
+        }
+
+        private static bool IsSpotifyPlayerRunning()
+        {
+            Process[] procs = Process.GetProcessesByName("spotify_player");
+            bool running = procs.Length > 0;
+            for (int i = 0; i < procs.Length; i++) procs[i].Dispose();
+            return running;
+        }
+
+        private void PollNowPlayingAsync()
+        {
+            if (loginInProgress) return;
+
+            bool hasToken = !string.IsNullOrEmpty(ReadAccessToken());
+            if (!hasToken)
+            {
+                if (btnTerminal.Glyph != "Login")
+                {
+                    btnTerminal.Glyph = "Login";
+                    btnTerminal.Invalidate();
+                }
+                if (backendOnline)
+                {
+                    backendOnline = false;
+                    statusDot.Invalidate();
+                }
+                lblArtist.Text = "Nicht angemeldet • Klicke auf Login";
+                lblFooterStatus.Text = "Bitte zuerst bei Spotify anmelden";
+                return;
+            }
+            else if (btnTerminal.Glyph != "↻ Engine")
+            {
+                btnTerminal.Glyph = "↻ Engine";
+                btnTerminal.Invalidate();
+            }
+
+            bool spRunning = IsSpotifyPlayerRunning();
+            if (spRunning != backendOnline)
+            {
+                backendOnline = spRunning;
+                statusDot.Invalidate();
+                lblFooterStatus.Text = spRunning ? "Spotify Lite aktiv  •  Alt+M" : "Audio-Engine gestoppt (rechts starten)";
+            }
+
+            if ((DateTime.UtcNow - lastVolWrite).TotalSeconds > 2.5)
+            {
+                SyncBackendVolume();
+            }
+
+            Task.Run(delegate
+            {
+                try
+                {
+                    string json = ApiRequest("GET", "https://api.spotify.com/v1/me/player", null);
+                    if (string.IsNullOrEmpty(json)) return;
+
+                    JavaScriptSerializer ser = new JavaScriptSerializer();
+                    Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(json);
+                    if (root == null) return;
+
+                    bool playing = root.ContainsKey("is_playing") && root["is_playing"] is bool && (bool)root["is_playing"];
+                    bool shuffle = root.ContainsKey("shuffle_state") && root["shuffle_state"] is bool && (bool)root["shuffle_state"];
+                    int progMs = root.ContainsKey("progress_ms") && root["progress_ms"] != null ? Convert.ToInt32(root["progress_ms"]) : 0;
+
+                    Dictionary<string, object> item = root.ContainsKey("item") ? root["item"] as Dictionary<string, object> : null;
+                    if (item == null) return;
+
+                    string uri = SafeStr(item, "uri");
+                    string title = SafeStr(item, "name");
+                    string artist = GetArtistsString(item);
+                    int durMs = item.ContainsKey("duration_ms") && item["duration_ms"] != null ? Convert.ToInt32(item["duration_ms"]) : 1;
+
+                    string artUrl = "";
+                    Dictionary<string, object> album = item.ContainsKey("album") ? item["album"] as Dictionary<string, object> : null;
+                    IList imgs = album != null && album.ContainsKey("images") ? album["images"] as IList : null;
+                    if (imgs != null && imgs.Count > 0)
+                    {
+                        int idx = imgs.Count >= 2 ? imgs.Count - 2 : imgs.Count - 1;
+                        Dictionary<string, object> img = imgs[idx] as Dictionary<string, object>;
+                        if (img != null) artUrl = SafeStr(img, "url");
+                    }
+
+                    Image loadedArt = null;
+                    bool hasExtractedColor = false;
+                    Color extractedAccent = accentGreen;
+                    if (!string.IsNullOrEmpty(artUrl) && artUrl != lastArtUrl)
+                    {
+                        try
+                        {
+                            using (WebClient wc = new WebClient())
+                            {
+                                byte[] data = wc.DownloadData(artUrl);
+                                using (MemoryStream ms = new MemoryStream(data))
+                                using (Image raw = Image.FromStream(ms))
+                                {
+                                    // Downscale cleanly to 96x96 (2x retina for 48px) -> tiny RAM + razor sharp
+                                    Bitmap thumb = new Bitmap(96, 96);
+                                    using (Graphics g = Graphics.FromImage(thumb))
+                                    {
+                                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                                        g.DrawImage(raw, 0, 0, 96, 96);
+                                    }
+                                    extractedAccent = GdiHelpers.ExtractAccentColor(thumb);
+                                    hasExtractedColor = true;
+                                    loadedArt = thumb;
+                                }
+                            }
+                            lastArtUrl = artUrl;
+                        }
+                        catch { }
+                    }
+
+                    SafeUi(delegate
+                    {
+                        currentTrackUri = uri;
+                        isPlaying = playing;
+                        isShuffle = shuffle;
+                        currentDurationMs = durMs;
+
+                        string wantPlayGlyph = playing ? "⏸" : "▶";
+                        if (btnPlay.Glyph != wantPlayGlyph)
+                        {
+                            btnPlay.Glyph = wantPlayGlyph;
+                            btnPlay.Invalidate();
+                        }
+                        if (btnShuffle.IsActive != shuffle)
+                        {
+                            btnShuffle.IsActive = shuffle;
+                            btnShuffle.Invalidate();
+                        }
+
+                        string t = string.IsNullOrEmpty(title) ? "Spotify Lite" : title;
+                        string a = string.IsNullOrEmpty(artist) ? "spotify_player" : artist;
+                        if (lblTrack.Text != t) lblTrack.Text = t;
+                        if (lblArtist.Text != a) lblArtist.Text = a;
+                        lblTimeCur.Text = FormatMs(progMs);
+                        lblTimeDur.Text = FormatMs(durMs);
+
+                        float pct = durMs > 0 ? Math.Min(1f, Math.Max(0f, (float)progMs / durMs)) : 0f;
+                        seekSlider.SetValue(pct);
+
+                        if (loadedArt != null)
+                        {
+                            picArt.SetImage(loadedArt);
+                        }
+                        if (hasExtractedColor)
+                        {
+                            lastExtractedAccent = extractedAccent;
+                            if (dynamicAlbumTheme)
+                            {
+                                ApplyAccentColor(extractedAccent);
+                            }
+                        }
+
+                        if (isExpanded)
+                        {
+                            trackList.SetPlaybackState(currentTrackUri, isPlaying);
+                        }
+                    });
+                }
+                catch { }
+            });
+        }
+
+        private string FormatMs(int ms)
+        {
+            if (ms < 0) ms = 0;
+            TimeSpan ts = TimeSpan.FromMilliseconds(ms);
+            return string.Format("{0}:{1:00}", (int)ts.TotalMinutes, ts.Seconds);
+        }
+
+        private MediaItem ParseTrack(Dictionary<string, object> tr, string contextUri, int index)
+        {
+            if (tr == null) return null;
+            string uri = SafeStr(tr, "uri");
+            if (string.IsNullOrEmpty(uri)) return null;
+
+            // librespot/spotify_player 403 workaround: always send album/playlist context_uri + offset
+            string resolvedContext = contextUri;
+            string thumbUrl = "";
+            if (tr.ContainsKey("album"))
+            {
+                Dictionary<string, object> album = tr["album"] as Dictionary<string, object>;
+                if (album != null)
+                {
+                    if (string.IsNullOrEmpty(resolvedContext))
+                    {
+                        string albumUri = SafeStr(album, "uri");
+                        if (!string.IsNullOrEmpty(albumUri)) resolvedContext = albumUri;
+                    }
+                    IList alImgs = album.ContainsKey("images") ? album["images"] as IList : null;
+                    if (alImgs != null && alImgs.Count > 0)
+                    {
+                        Dictionary<string, object> smallImg = alImgs[alImgs.Count - 1] as Dictionary<string, object>;
+                        if (smallImg != null) thumbUrl = SafeStr(smallImg, "url");
+                    }
+                }
+            }
+
+            MediaItem mi = new MediaItem();
+            mi.IsPlaylist = false;
+            mi.IsFromSearchOrLoose = string.IsNullOrEmpty(contextUri);
+            mi.Title = SafeStr(tr, "name");
+            mi.Subtitle = GetArtistsString(tr);
+            mi.Uri = uri;
+            mi.ContextUri = resolvedContext;
+            mi.ImageUrl = thumbUrl;
+            mi.TrackIndex = index;
+
+            int ms = tr.ContainsKey("duration_ms") && tr["duration_ms"] != null ? Convert.ToInt32(tr["duration_ms"]) : 0;
+            mi.Duration = FormatMs(ms);
+            return mi;
+        }
+
+        private void QueueRecommendations(string trackUri)
+        {
+            try
+            {
+                string[] parts = trackUri.Split(':');
+                string trackId = parts.Length == 3 ? parts[2] : "";
+                if (string.IsNullOrEmpty(trackId)) return;
+
+                string url = "https://api.spotify.com/v1/recommendations?limit=5&seed_tracks=" + Uri.EscapeDataString(trackId);
+                string json = ApiRequest("GET", url, null);
+                if (string.IsNullOrEmpty(json)) return;
+
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(json);
+                IList tracks = root != null && root.ContainsKey("tracks") ? root["tracks"] as IList : null;
+                if (tracks == null || tracks.Count == 0) return;
+
+                int queued = 0;
+                for (int i = 0; i < tracks.Count; i++)
+                {
+                    Dictionary<string, object> tr = tracks[i] as Dictionary<string, object>;
+                    if (tr == null) continue;
+                    string recUri = SafeStr(tr, "uri");
+                    if (string.IsNullOrEmpty(recUri) || recUri == trackUri) continue;
+                    try
+                    {
+                        ApiRequest("POST", "https://api.spotify.com/v1/me/player/queue?uri=" + Uri.EscapeDataString(recUri), null);
+                        queued++;
+                    }
+                    catch { }
+                }
+
+                SafeUi(delegate
+                {
+                    lblFooterStatus.Text = queued > 0
+                        ? "Autoplay: " + queued + " ähnliche Songs eingereiht"
+                        : "Spotify Lite aktiv  •  Alt+M";
+                });
+            }
+            catch { }
+        }
+
+        private string GetArtistsString(Dictionary<string, object> tr)
+        {
+            IList artists = tr.ContainsKey("artists") ? tr["artists"] as IList : null;
+            if (artists == null || artists.Count == 0) return "";
+            List<string> names = new List<string>();
+            for (int i = 0; i < artists.Count; i++)
+            {
+                Dictionary<string, object> a = artists[i] as Dictionary<string, object>;
+                if (a != null)
+                {
+                    string n = SafeStr(a, "name");
+                    if (!string.IsNullOrEmpty(n)) names.Add(n);
+                }
+            }
+            return string.Join(", ", names.ToArray());
+        }
+
+        private string SafeStr(Dictionary<string, object> d, string key)
+        {
+            if (d == null || !d.ContainsKey(key) || d[key] == null) return "";
+            return d[key].ToString();
+        }
+
+        private void BuildTray()
+        {
+            ContextMenuStrip menu = new ContextMenuStrip();
+            menu.Items.Add("Overlay zeigen / verstecken (Alt+M)", null, delegate { ToggleVisibility(); });
+            menu.Items.Add("Suche & Playlists öffnen", null, delegate
+            {
+                if (!this.Visible) this.Show();
+                if (!isExpanded) ToggleDrawer();
+            });
+            menu.Items.Add("Bei Spotify anmelden / Konto wechseln", null, delegate { SwitchAccountAndLogin(); });
+            menu.Items.Add("Audio-Engine neu starten", null, delegate { RestartHiddenBackend(); });
+            menuDynamicColors = new ToolStripMenuItem("Album-Farben (Dynamisch)");
+            menuDynamicColors.Checked = dynamicAlbumTheme;
+            menuDynamicColors.CheckOnClick = true;
+            menuDynamicColors.CheckedChanged += delegate
+            {
+                dynamicAlbumTheme = menuDynamicColors.Checked;
+                ApplyAccentColor(dynamicAlbumTheme ? lastExtractedAccent : accentGreen);
+            };
+            menu.Items.Add(menuDynamicColors);
+            menu.Items.Add("-");
+            menu.Items.Add("Play / Pause", null, delegate { ApiControlAsync("PUT", isPlaying ? "https://api.spotify.com/v1/me/player/pause" : "https://api.spotify.com/v1/me/player/play", VK_MEDIA_PLAY_PAUSE); });
+            menu.Items.Add("Nächster Song", null, delegate { ApiControlAsync("POST", "https://api.spotify.com/v1/me/player/next", VK_MEDIA_NEXT_TRACK); });
+            menu.Items.Add("-");
+            menu.Items.Add("Beenden", null, delegate
+            {
+                allowExit = true;
+                trayIcon.Visible = false;
+                Application.Exit();
+            });
+
+            trayIcon = new NotifyIcon();
+            trayIcon.Text = "Spotify Lite (Alt+M)";
+            trayIcon.Icon = this.Icon != null ? this.Icon : SystemIcons.Application;
+            trayIcon.ContextMenuStrip = menu;
+            trayIcon.Visible = true;
+            trayIcon.DoubleClick += delegate { ToggleVisibility(); };
+        }
+
+        private void ToggleVisibility()
+        {
+            if (this.Visible) this.Hide();
+            else { this.Show(); this.TopMost = true; }
+        }
+
+        private void DragWindow_MouseDown(object sender, MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                ReleaseCapture();
+                SendMessage(this.Handle, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+            }
+        }
+
+        private void SendMediaKey(byte vk)
+        {
+            keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY, UIntPtr.Zero);
+            keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, UIntPtr.Zero);
+        }
+
+        private void StartInteractiveLogin()
+        {
+            if (loginInProgress) return;
+            string exe = ResolveSpotifyPlayerExe();
+            if (!File.Exists(exe))
+            {
+                MessageBox.Show(
+                    "spotify_player.exe wurde nicht gefunden.\nBitte entpacke die komplette ZIP-Datei und starte Start_und_Installieren.bat.",
+                    "Spotify Lite",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                return;
+            }
+
+            StopBackend();
+            loginInProgress = true;
+            lblTrack.Text = "Spotify Lite";
+            lblArtist.Text = "Im Browser bei Spotify anmelden...";
+            lblFooterStatus.Text = "Warte auf Spotify-Login...";
+            btnTerminal.Glyph = "Login...";
+            btnTerminal.Invalidate();
+
+            string args = (GetBackendCliArgs() + " authenticate").Trim();
+            Task.Run(delegate
+            {
+                try
+                {
+                    ProcessStartInfo psi = new ProcessStartInfo();
+                    psi.FileName = exe;
+                    psi.Arguments = args;
+                    psi.WorkingDirectory = Path.GetDirectoryName(exe);
+                    psi.WindowStyle = ProcessWindowStyle.Normal;
+                    psi.UseShellExecute = true;
+                    Process proc = Process.Start(psi);
+                    if (proc != null)
+                    {
+                        proc.WaitForExit();
+                        proc.Dispose();
+                    }
+                }
+                catch { }
+
+                SafeUi(delegate
+                {
+                    loginInProgress = false;
+                    bool ok = !string.IsNullOrEmpty(ReadAccessToken());
+                    if (ok)
+                    {
+                        btnTerminal.Glyph = "↻ Engine";
+                        btnTerminal.Invalidate();
+                        EnsureHiddenBackendRunning();
+                        cachedPlaylists.Clear();
+                        if (isExpanded && activeTab == "playlists") LoadPlaylistsAsync();
+                        PollNowPlayingAsync();
+                    }
+                    else
+                    {
+                        btnTerminal.Glyph = "Login";
+                        btnTerminal.Invalidate();
+                        lblArtist.Text = "Nicht angemeldet • Klicke auf Login";
+                        lblFooterStatus.Text = "Login nicht abgeschlossen";
+                    }
+                });
+            });
+        }
+
+        private void SwitchAccountAndLogin()
+        {
+            StopBackend();
+            try
+            {
+                string cacheDir = GetActiveCacheDir();
+                string tok = Path.Combine(cacheDir, TokenFileName);
+                string creds = Path.Combine(cacheDir, "credentials.json");
+                if (File.Exists(tok)) File.Delete(tok);
+                if (File.Exists(creds)) File.Delete(creds);
+            }
+            catch { }
+
+            cachedPlaylists.Clear();
+            cachedLiked.Clear();
+            cachedRecent.Clear();
+            cachedSearch.Clear();
+            StartInteractiveLogin();
+        }
+
+        private void EnsureHiddenBackendRunning()
+        {
+            if (IsSpotifyPlayerRunning()) return;
+            if (string.IsNullOrEmpty(ReadAccessToken()))
+            {
+                backendOnline = false;
+                statusDot.Invalidate();
+                lblTrack.Text = "Spotify Lite";
+                lblArtist.Text = "Nicht angemeldet • Klicke auf Login";
+                btnTerminal.Glyph = "Login";
+                btnTerminal.Invalidate();
+                lblFooterStatus.Text = "Bitte zuerst bei Spotify anmelden";
+                return;
+            }
+            try
+            {
+                string exe = ResolveSpotifyPlayerExe();
+                if (!File.Exists(exe))
+                {
+                    lblFooterStatus.Text = "spotify_player.exe fehlt";
+                    return;
+                }
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = exe;
+                psi.Arguments = GetBackendCliArgs();
+                psi.WorkingDirectory = Path.GetDirectoryName(exe);
+                psi.WindowStyle = ProcessWindowStyle.Hidden;
+                psi.CreateNoWindow = true;
+                psi.UseShellExecute = true;
+                Process.Start(psi);
+                startedBackendMyself = true;
+                backendOnline = true;
+                btnTerminal.Glyph = "↻ Engine";
+                btnTerminal.Invalidate();
+                statusDot.Invalidate();
+                lblFooterStatus.Text = "Spotify Lite aktiv (unsichtbar)  •  Alt+M";
+            }
+            catch { }
+        }
+
+        private void StopBackend()
+        {
+            try
+            {
+                Process[] procs = Process.GetProcessesByName("spotify_player");
+                for (int i = 0; i < procs.Length; i++)
+                {
+                    try { procs[i].Kill(); } catch { }
+                    finally { procs[i].Dispose(); }
+                }
+            }
+            catch { }
+        }
+
+        private void RestartHiddenBackend()
+        {
+            lblFooterStatus.Text = "Starte Audio-Engine neu...";
+            StopBackend();
+            Task.Run(delegate
+            {
+                System.Threading.Thread.Sleep(600);
+                SafeUi(delegate { EnsureHiddenBackendRunning(); });
+            });
+        }
+
+        private void SyncBackendVolume()
+        {
+            float vol = AudioMixerHelper.GetAppVolume("spotify_player");
+            if (vol >= 0f)
+            {
+                volSlider.SetValue(vol);
+                isMuted = (vol <= 0.01f);
+                if (!isMuted) lastNonMuteVol = vol;
+                string wantGlyph = isMuted ? "🔇" : (vol < 0.45f ? "🔉" : "🔊");
+                if (btnMute.Glyph != wantGlyph)
+                {
+                    btnMute.Glyph = wantGlyph;
+                    btnMute.Invalidate();
+                }
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (pollTimer != null) { pollTimer.Stop(); pollTimer.Dispose(); pollTimer = null; }
+                if (trayIcon != null) { trayIcon.Visible = false; trayIcon.Dispose(); trayIcon = null; }
+                if (tip != null) { tip.Dispose(); tip = null; }
+                if (fontTrack != null) fontTrack.Dispose();
+                if (fontArtist != null) fontArtist.Dispose();
+                if (fontTime != null) fontTime.Dispose();
+                if (fontSearch != null) fontSearch.Dispose();
+                if (fontPlaceholder != null) fontPlaceholder.Dispose();
+                if (fontTab != null) fontTab.Dispose();
+                if (fontBtnSmall != null) fontBtnSmall.Dispose();
+                if (fontBtnBold != null) fontBtnBold.Dispose();
+                if (fontDrawerInfo != null) fontDrawerInfo.Dispose();
+                if (fontFooter != null) fontFooter.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
+
+    // --- Native WASAPI Per-App Volume Mixer (controls ONLY spotify_player.exe) ---
+    internal static class AudioMixerHelper
+    {
+        public static float GetAppVolume(string processName)
+        {
+            ISimpleAudioVolume vol = GetVolumeObject(processName);
+            if (vol == null) return -1f;
+            try
+            {
+                float level;
+                vol.GetMasterVolume(out level);
+                return level;
+            }
+            catch { return -1f; }
+            finally { Marshal.ReleaseComObject(vol); }
+        }
+
+        public static void SetAppVolume(string processName, float level)
+        {
+            if (level < 0f) level = 0f;
+            if (level > 1f) level = 1f;
+            ISimpleAudioVolume vol = GetVolumeObject(processName);
+            if (vol == null) return;
+            try
+            {
+                Guid g = Guid.Empty;
+                vol.SetMasterVolume(level, ref g);
+            }
+            catch { }
+            finally { Marshal.ReleaseComObject(vol); }
+        }
+
+        private static ISimpleAudioVolume GetVolumeObject(string processName)
+        {
+            IMMDeviceEnumerator deviceEnumerator = null;
+            IMMDevice speakers = null;
+            IAudioSessionManager2 mgr = null;
+            IAudioSessionEnumerator sessionEnumerator = null;
+
+            try
+            {
+                deviceEnumerator = (IMMDeviceEnumerator)(new MMDeviceEnumerator());
+                deviceEnumerator.GetDefaultAudioEndpoint(0, 1, out speakers);
+
+                Guid IID_IAudioSessionManager2 = typeof(IAudioSessionManager2).GUID;
+                object o;
+                speakers.Activate(ref IID_IAudioSessionManager2, 0, IntPtr.Zero, out o);
+                mgr = (IAudioSessionManager2)o;
+
+                mgr.GetSessionEnumerator(out sessionEnumerator);
+                int count;
+                sessionEnumerator.GetCount(out count);
+
+                for (int i = 0; i < count; i++)
+                {
+                    IAudioSessionControl ctl = null;
+                    IAudioSessionControl2 ctl2 = null;
+                    try
+                    {
+                        sessionEnumerator.GetSession(i, out ctl);
+                        ctl2 = ctl as IAudioSessionControl2;
+                        if (ctl2 != null)
+                        {
+                            uint pid;
+                            ctl2.GetProcessId(out pid);
+                            if (pid > 0)
+                            {
+                                try
+                                {
+                                    using (Process p = Process.GetProcessById((int)pid))
+                                    {
+                                        if (string.Equals(p.ProcessName, processName, StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            return ctl as ISimpleAudioVolume;
+                                        }
+                                    }
+                                }
+                                catch { }
+                            }
+                        }
+                        if (ctl != null) Marshal.ReleaseComObject(ctl);
+                    }
+                    catch
+                    {
+                        if (ctl != null) Marshal.ReleaseComObject(ctl);
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (sessionEnumerator != null) Marshal.ReleaseComObject(sessionEnumerator);
+                if (mgr != null) Marshal.ReleaseComObject(mgr);
+                if (speakers != null) Marshal.ReleaseComObject(speakers);
+                if (deviceEnumerator != null) Marshal.ReleaseComObject(deviceEnumerator);
+            }
+            return null;
+        }
+
+        [ComImport]
+        [Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+        private class MMDeviceEnumerator { }
+
+        [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IMMDeviceEnumerator
+        {
+            int NotImpl1();
+            [PreserveSig]
+            int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppDevice);
+        }
+
+        [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IMMDevice
+        {
+            [PreserveSig]
+            int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
+        }
+
+        [Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAudioSessionManager2
+        {
+            int NotImpl1();
+            int NotImpl2();
+            [PreserveSig]
+            int GetSessionEnumerator(out IAudioSessionEnumerator SessionEnum);
+        }
+
+        [Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAudioSessionEnumerator
+        {
+            [PreserveSig]
+            int GetCount(out int SessionCount);
+            [PreserveSig]
+            int GetSession(int SessionCount, out IAudioSessionControl Session);
+        }
+
+        [Guid("F4B1A599-7266-4319-A8CA-E70ACB11E8CD"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAudioSessionControl { }
+
+        [Guid("bfb7ff88-7239-4fc9-8fa2-07c950be9c6d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAudioSessionControl2
+        {
+            int NotImpl0(); int NotImpl1(); int NotImpl2(); int NotImpl3();
+            int NotImpl4(); int NotImpl5(); int NotImpl6(); int NotImpl7(); int NotImpl8();
+            [PreserveSig]
+            int GetSessionIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string pRetVal);
+            [PreserveSig]
+            int GetSessionInstanceIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string pRetVal);
+            [PreserveSig]
+            int GetProcessId(out uint pRetVal);
+        }
+
+        [Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface ISimpleAudioVolume
+        {
+            [PreserveSig]
+            int SetMasterVolume(float fLevel, ref Guid EventContext);
+            [PreserveSig]
+            int GetMasterVolume(out float pfLevel);
+        }
+    }
+}

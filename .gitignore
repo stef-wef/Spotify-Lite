@@ -1,0 +1,8 @@
+cache/
+*token*.json
+credentials.json
+recent_searches.txt
+overlay_settings.txt
+*.bak
+*.log
+app/*.exe
