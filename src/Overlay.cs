@@ -1246,6 +1246,15 @@ namespace SpotifyOverlay
             get { return Math.Max(0f, TotalContentHeight - Height); }
         }
 
+        public List<MediaItem> Items { get { return items; } }
+        public float ScrollPosition { get { return scrollY; } }
+
+        public void ScrollTo(float y)
+        {
+            scrollY = targetScrollY = Clamp(y, 0f, MaxScroll);
+            Invalidate();
+        }
+
         public void SetItems(List<MediaItem> newItems, string emptyMessage)
         {
             items = newItems != null ? new List<MediaItem>(newItems) : new List<MediaItem>();
@@ -2078,7 +2087,19 @@ namespace SpotifyOverlay
         private string repeatMode = "off";
         private volatile bool repeatBlocked = false; // Spotify forbids it, e.g. when no album or playlist is behind the song
         private volatile bool shuffleBlocked = false;
-        private bool playlistMenuOpen = false;
+        // Choosing a playlist for a song (activeTab "pick") and the view to go back to afterwards
+        private string pickUri = "";
+        private string pickTitle = "";
+        private string pickFromTab = "playlists";
+        private bool pickOpenedDrawer = false;
+        private List<MediaItem> pickFromItems = null; // null: load that tab again
+        private string pickFromHeader = "";
+        private bool pickFromBack = false;
+        private float pickFromScroll = 0f;
+        private bool listLoading = false;
+        private int listGeneration = 0; // view that listLoading belongs to
+        private string shownStatus = null;
+        private Timer statusTimer;
         private bool currentLiked = false;
         private volatile string likeCheckedUri = "";
         private volatile int likeGeneration = 0;
@@ -2139,7 +2160,7 @@ namespace SpotifyOverlay
         private string lastReportedBackendError = "";
         private readonly string debugLogPath;
         private const int MaxDebugLogBytes = 131072;
-        private const string AppVersion = "1.5.0";
+        private const string AppVersion = "1.5.1";
         private const string UpdateUrlPrefix = "https://github.com/stef-wef/Spotify-Lite/";
         private const string UpdateManifestUrl = "https://github.com/stef-wef/Spotify-Lite/raw/main/version.json";
         private const string TokenFileName = "d420a117a32841c2b3474932e49fb54b_token.json";
@@ -2347,7 +2368,7 @@ namespace SpotifyOverlay
             }
             return local;
         }
-        private string activeTab = "playlists"; // playlists | liked | recent | search
+        private string activeTab = "playlists"; // playlists | liked | recent | search | queue | pick
         private string currentTrackUri = "";
         private string lastArtUrl = "";
         private int currentDurationMs = 0;
@@ -2497,12 +2518,6 @@ namespace SpotifyOverlay
 
         public bool PreFilterMessage(ref Message m)
         {
-            if (m.Msg == WM_MOUSEWHEEL && playlistMenuOpen)
-            {
-                // Windows Forms menus ignore the wheel; a long playlist menu needs it
-                SendKeys.Send((short)((m.WParam.ToInt64() >> 16) & 0xFFFF) > 0 ? "{UP 3}" : "{DOWN 3}");
-                return true;
-            }
             if (m.Msg == WM_MOUSEWHEEL && this.Visible && isExpanded && trackList != null && trackList.IsHandleCreated)
             {
                 Point pt = trackList.PointToClient(Cursor.Position);
@@ -2698,7 +2713,11 @@ namespace SpotifyOverlay
             btnAdd.CornerRadius = 9;
             btnAdd.ForeNormal = textMuted;
             btnAdd.ForeHover = textPrimary;
-            btnAdd.Click += delegate { ShowAddToPlaylistMenu(currentTrackUri, lblTrack.Text); };
+            btnAdd.Click += delegate
+            {
+                if (isExpanded && activeTab == "pick") ClosePlaylistPicker();
+                else ShowPlaylistPicker(currentTrackUri, lblTrack.Text);
+            };
             tip.SetToolTip(btnAdd, "Diesen Song zu einer Playlist hinzufügen");
 
             btnQueue = new ModernButton();
@@ -3015,7 +3034,11 @@ namespace SpotifyOverlay
             btnBackPlaylists.ForeNormal = accentGreen;
             btnBackPlaylists.GlyphFont = fontBtnSmall;
             btnBackPlaylists.Visible = false;
-            btnBackPlaylists.Click += delegate { SwitchTab("playlists"); };
+            btnBackPlaylists.Click += delegate
+            {
+                if (activeTab == "pick") ClosePlaylistPicker();
+                else SwitchTab("playlists");
+            };
 
             btnClearHistory = new ModernButton();
             btnClearHistory.Glyph = "Leeren";
@@ -3175,6 +3198,7 @@ namespace SpotifyOverlay
             tabRecent.IsActive = (activeTab == "recent"); tabRecent.Invalidate();
             tabSearch.IsActive = (activeTab == "search"); tabSearch.Invalidate();
             btnQueue.IsActive = (isExpanded && activeTab == "queue"); btnQueue.Invalidate();
+            btnAdd.IsActive = (isExpanded && activeTab == "pick"); btnAdd.Invalidate();
         }
 
         private void ApplyAccentColor(Color accent)
@@ -3202,7 +3226,7 @@ namespace SpotifyOverlay
             }
 
             ModernButton[] activeButtons = new ModernButton[] {
-                btnExpand, btnShuffle, btnRepeat, btnQueue, btnAutoplay, tabPlaylists, tabLiked, tabRecent, tabSearch
+                btnExpand, btnShuffle, btnRepeat, btnAdd, btnQueue, btnAutoplay, tabPlaylists, tabLiked, tabRecent, tabSearch
             };
             for (int i = 0; i < activeButtons.Length; i++)
             {
@@ -3446,6 +3470,13 @@ namespace SpotifyOverlay
                 return;
             }
 
+            if (item.IsPlaylist && activeTab == "pick")
+            {
+                AddToPlaylist(item, pickUri);
+                ClosePlaylistPicker();
+                return;
+            }
+
             if (item.IsPlaylist)
             {
                 LoadPlaylistTracksAsync(item);
@@ -3473,6 +3504,7 @@ namespace SpotifyOverlay
         private void ToggleDrawer()
         {
             isExpanded = !isExpanded;
+            if (!isExpanded && activeTab == "pick") RestoreViewBeforePicker();
             this.SuspendLayout();
             drawerPanel.Visible = isExpanded;
             this.Height = S(isExpanded ? H_EXPANDED : H_COMPACT);
@@ -4488,6 +4520,8 @@ namespace SpotifyOverlay
             Func<object, int, MediaItem> parse, Func<int, string> header, string emptyText, MediaItem fallbackItem, Action<List<MediaItem>> cache)
         {
             int gen = ++viewGeneration;
+            listLoading = true;
+            listGeneration = gen;
             showingRecentSearches = false;
             SetDrawerHeader(loadingHeader, showBack);
             trackList.ClearItems(loadingText);
@@ -4543,6 +4577,7 @@ namespace SpotifyOverlay
                 SafeUi(delegate
                 {
                     if (gen != viewGeneration) return;
+                    listLoading = false;
                     if (!failed && cache != null) cache(all);
                     if (all.Count > 0)
                     {
@@ -5130,6 +5165,22 @@ namespace SpotifyOverlay
             statusHoldUntilUtc = DateTime.UtcNow.AddSeconds(3);
             lblFooterStatus.Text = text;
             if (!isExpanded) lblArtist.Text = text;
+            shownStatus = text;
+            if (statusTimer == null)
+            {
+                statusTimer = new Timer();
+                statusTimer.Interval = 4000;
+                statusTimer.Tick += delegate
+                {
+                    statusTimer.Stop();
+                    if (lblFooterStatus.Text == shownStatus)
+                    {
+                        lblFooterStatus.Text = backendOnline ? ReadyText() : "Audio-Engine gestoppt (rechts starten)";
+                    }
+                };
+            }
+            statusTimer.Stop();
+            statusTimer.Start();
         }
 
         // Runs a Spotify request in the background and reports the outcome. doneText may be null.
@@ -5231,66 +5282,101 @@ namespace SpotifyOverlay
         }
 
         // --- Add to playlist ---
-        private void ShowAddToPlaylistMenu(string uri, string title)
+        // Shows the own playlists with their covers; a click adds the song and goes back to the view before
+        private void ShowPlaylistPicker(string uri, string title)
         {
             if (string.IsNullOrEmpty(uri)) { ShowStatus("Es läuft gerade kein Song"); return; }
-            Point at = Cursor.Position;
-            if (cachedPlaylists.Count > 0 && userId != "")
+            pickUri = uri;
+            pickTitle = title;
+            if (activeTab != "pick")
             {
-                ShowPlaylistChoice(uri, title, at);
+                pickFromTab = activeTab;
+                pickFromBack = backShown;
+                pickFromHeader = lblDrawerInfo.Text;
+                pickFromScroll = trackList.ScrollPosition;
+                // Queue and history are rebuilt, and so is a list that was still loading
+                bool keep = activeTab != "queue" && !showingRecentSearches && trackList.Items.Count > 0
+                    && (!listLoading || listGeneration != viewGeneration);
+                pickFromItems = keep ? trackList.Items : null;
+                pickOpenedDrawer = !isExpanded;
+            }
+            activeTab = "pick";
+            if (!isExpanded) ToggleDrawer();
+            UpdateTabStyles();
+
+            string header = "Hinzufügen: " + title;
+            if (cachedPlaylists.Count > 0 && userId != "" && IsFresh(playlistsLoadedUtc))
+            {
+                viewGeneration++;
+                List<MediaItem> own = new List<MediaItem>();
+                for (int i = 0; i < cachedPlaylists.Count; i++)
+                {
+                    if (CanEditPlaylist(cachedPlaylists[i])) own.Add(cachedPlaylists[i]);
+                }
+                PopulateList(own, header, true, "Keine eigene Playlist gefunden");
                 return;
             }
-            ShowStatus("Lade Playlists...");
-            RunAction(null, delegate
-            {
-                if (userId == "")
+
+            List<MediaItem> every = new List<MediaItem>();
+            LoadListAsync(new string[] { "https://api.spotify.com/v1/me/playlists" }, 50, 1000,
+                header, "Lade Playlists...", true,
+                delegate(object entry, int index)
                 {
-                    userId = SafeStr(NewSerializer().Deserialize<Dictionary<string, object>>(ApiRequestPatient("GET", "https://api.spotify.com/v1/me", null)), "id");
-                }
-                List<MediaItem> list = new List<MediaItem>();
-                ForEachPage("https://api.spotify.com/v1/me/playlists", 50, 1000, delegate(IList entries, int offset)
-                {
-                    for (int i = 0; i < entries.Count; i++)
+                    if (userId == "")
                     {
-                        MediaItem mi = ParsePlaylist(entries[i]);
-                        if (mi != null) list.Add(mi);
+                        userId = SafeStr(NewSerializer().Deserialize<Dictionary<string, object>>(ApiRequestPatient("GET", "https://api.spotify.com/v1/me", null)), "id");
                     }
-                    return true;
-                });
-                SafeUi(delegate
-                {
-                    cachedPlaylists = list;
-                    playlistsLoadedUtc = DateTime.UtcNow;
-                    ShowPlaylistChoice(uri, title, at);
-                });
+                    MediaItem mi = ParsePlaylist(entry);
+                    if (mi != null) every.Add(mi);
+                    return mi != null && CanEditPlaylist(mi) ? mi : null;
+                },
+                delegate(int n) { return header; },
+                "Keine eigene Playlist gefunden", null,
+                delegate(List<MediaItem> own) { cachedPlaylists = every; playlistsLoadedUtc = DateTime.UtcNow; });
+        }
+
+        // Spotify allows changes to own and collaborative playlists only
+        private bool CanEditPlaylist(MediaItem pl)
+        {
+            return pl.OwnerId == userId || pl.IsCollaborative;
+        }
+
+        private void ClosePlaylistPicker()
+        {
+            if (pickOpenedDrawer && isExpanded) ToggleDrawer(); // restores the view as well
+            else RestoreViewBeforePicker();
+        }
+
+        private void RestoreViewBeforePicker()
+        {
+            if (pickFromItems == null)
+            {
+                if (isExpanded) { SwitchTab(pickFromTab); return; }
+                // Closed: do not load anything, the tab is filled when it is opened
+                viewGeneration++;
+                activeTab = pickFromTab == "queue" ? "queue" : "playlists";
+                PopulateList(cachedPlaylists, "Deine Playlists (" + cachedPlaylists.Count + ")", false, "Keine Playlists gefunden");
+                UpdateTabStyles();
+                return;
+            }
+            viewGeneration++;
+            activeTab = pickFromTab;
+            UpdateTabStyles();
+            PopulateList(pickFromItems, pickFromHeader, pickFromBack, "");
+            trackList.ScrollTo(pickFromScroll);
+            pickFromItems = null;
+        }
+
+        private void AddToPlaylist(MediaItem pl, string uri)
+        {
+            RunAction("Zu \"" + pl.Title + "\" hinzugefügt", delegate
+            {
+                Dictionary<string, object> body = new Dictionary<string, object>();
+                body["uris"] = new string[] { uri };
+                ApiRequestPatient("POST", "https://api.spotify.com/v1/playlists/" + Uri.EscapeDataString(pl.PlaylistId) + "/items", NewSerializer().Serialize(body));
+                playlistsLoadedUtc = DateTime.MinValue; // song count changed
             });
         }
-
-        private void ShowPlaylistChoice(string uri, string title, Point at)
-        {
-            ContextMenuStrip m = NewMenu(true);
-            m.MaximumSize = new Size(360, 460);
-            for (int i = 0; i < cachedPlaylists.Count; i++)
-            {
-                MediaItem pl = cachedPlaylists[i];
-                if (pl.OwnerId != userId && !pl.IsCollaborative) continue; // Spotify allows changes to own playlists only
-                m.Items.Add(MenuText(pl.Title), null, delegate
-                {
-                    RunAction("Zu \"" + pl.Title + "\" hinzugefügt", delegate
-                    {
-                        Dictionary<string, object> body = new Dictionary<string, object>();
-                        body["uris"] = new string[] { uri };
-                        ApiRequestPatient("POST", "https://api.spotify.com/v1/playlists/" + Uri.EscapeDataString(pl.PlaylistId) + "/items", NewSerializer().Serialize(body));
-                        playlistsLoadedUtc = DateTime.MinValue; // song count changed
-                    });
-                });
-            }
-            if (m.Items.Count == 0) m.Items.Add("Keine eigene Playlist gefunden").Enabled = false;
-            playlistMenuOpen = true;
-            m.Closed += delegate { playlistMenuOpen = false; };
-            m.Show(at);
-        }
-
         // --- Queue ---
         private void AddToQueue(MediaItem item)
         {
@@ -5831,7 +5917,7 @@ namespace SpotifyOverlay
         private void TrackList_ContextRequested(object sender, TrackClickEventArgs e)
         {
             MediaItem item = e.Item;
-            if (item == null || item.IsRecentSearch) return;
+            if (item == null || item.IsRecentSearch || activeTab == "pick") return;
             ContextMenuStrip m = NewMenu(true);
             if (item.IsPlaylist || string.IsNullOrEmpty(item.Uri))
             {
@@ -5845,7 +5931,7 @@ namespace SpotifyOverlay
             {
                 m.Items.Add("Abspielen", null, delegate { TrackList_ItemActivated(sender, e); });
                 m.Items.Add("Als Nächstes abspielen", null, delegate { AddToQueue(item); });
-                m.Items.Add("Zu Playlist hinzufügen...", null, delegate { ShowAddToPlaylistMenu(item.Uri, item.Title); });
+                m.Items.Add("Zu Playlist hinzufügen...", null, delegate { ShowPlaylistPicker(item.Uri, item.Title); });
                 bool isLiked = activeTab == "liked" || (item.Uri == currentTrackUri && currentLiked);
                 m.Items.Add(isLiked ? "Aus Lieblingssongs entfernen" : "Zu Lieblingssongs hinzufügen", null, delegate { SetLiked(item.Uri, item.Title, !isLiked); });
             }
@@ -5857,8 +5943,6 @@ namespace SpotifyOverlay
             // Menu of the button in the overlay: settings only, everything else has its own button
             mainMenu = NewMenu(false);
             ContextMenuStrip menu = mainMenu;
-            menu.Items.Add("Aktuellen Song zu Playlist hinzufügen...", null, delegate { ShowAddToPlaylistMenu(currentTrackUri, lblTrack.Text); });
-            menu.Items.Add("-");
             ToolStripMenuItem size = AddSubMenu(menu, "Grösse");
             string[] sizeNames = new string[] { "Klein", "Normal", "Gross" };
             for (int i = 0; i < sizeNames.Length; i++)

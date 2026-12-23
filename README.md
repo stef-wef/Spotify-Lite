@@ -2,7 +2,7 @@
 
 > **Direkt herunterladen, entpacken, installieren — fertig!**
 >
-> ### 👉 [Spotify_Lite.zip herunterladen (v1.5.0)](https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip)
+> ### 👉 [Spotify_Lite.zip herunterladen (v1.5.1)](https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip)
 
 Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB beim offiziellen Desktop-Client). Läuft komplett ohne Browser/GPU-Last mit unsichtbarer Audio-Engine im Hintergrund.
 
@@ -24,7 +24,7 @@ Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB be
 - **Zuverlässige Audio-Ausgabe (v1.2.0):** Wählt automatisch deinen PC (`Spotify Lite`) als aktives Gerät, hebt versehentliche Stummschaltung auf und erneuert Spotify-Tokens automatisch
 - **Dynamische Album-Farben:** Beim Songwechsel blenden Cover und Farben weich über, dazu läuft eine Lichtwelle durchs Overlay. Passt Akzentfarbe, Glow, Rand, Buttons und Slider automatisch ans aktuelle Cover an *(im Menü `⋯` abschaltbar)*
 - **Playlists, Lieblingssongs, Zuletzt & Suche:** Lange Listen werden vollständig geladen (bis 2000 Titel), mit echten abgerundeten Cover-Thumbnails + gespeicherten **Letzten Suchanfragen**
-- **Herz & Playlists:** Laufenden Song mit dem Herz speichern oder mit dem Plus direkt in eine eigene Playlist legen, jeden anderen Song per Rechtsklick
+- **Herz & Playlists:** Laufenden Song mit dem Herz speichern oder mit dem Plus direkt in eine eigene Playlist legen (Auswahl mit Covern), jeden anderen Song per Rechtsklick
 - **Suchverlauf:** Ein Klick ins Suchfeld zeigt die letzten Suchen, beim Tippen werden sie gefiltert
 - **Warteschlange:** Mit dem Listen-Symbol oben sehen, was als Nächstes läuft, direkt dorthin springen und Songs per Rechtsklick als Nächstes einreihen
 - **Repeat, Gerätewahl & Sleep-Timer:** Alles oder einen Song wiederholen, auf PC oder Handy abspielen, nach 15 bis 90 Minuten oder am Songende stoppen
