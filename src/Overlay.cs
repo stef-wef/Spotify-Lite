@@ -2255,7 +2255,7 @@ namespace SpotifyOverlay
         private string lastReportedBackendError = "";
         private readonly string debugLogPath;
         private const int MaxDebugLogBytes = 131072;
-        private const string AppVersion = "1.6.2";
+        private const string AppVersion = "1.6.3";
         private const string UpdateUrlPrefix = "https://github.com/stef-wef/Spotify-Lite/";
         private const string UpdateManifestUrl = "https://github.com/stef-wef/Spotify-Lite/raw/main/version.json";
         private const string TokenFileName = "d420a117a32841c2b3474932e49fb54b_token.json";
@@ -2609,7 +2609,8 @@ namespace SpotifyOverlay
         {
             int ms = lastProgressMs + (int)(DateTime.UtcNow - lastProgressUtc).TotalMilliseconds;
             polledLastTick = !polledLastTick;
-            if (polledLastTick || !isPlaying || ms > currentDurationMs) { polledLastTick = true; return false; }
+            if (polledLastTick || (isPlaying && ms > currentDurationMs)) { polledLastTick = true; return false; }
+            if (!isPlaying) return true;
             lblTimeCur.Text = FormatMs(ms);
             SetProgress((float)ms / currentDurationMs);
             return true;
@@ -3571,8 +3572,13 @@ namespace SpotifyOverlay
         private DateTime fadeStartUtc;
         private float fadeProgress = 0f;
 
+        // The wave runs from left to right; after "previous song" the other way round
+        private DateTime skippedBackUtc = DateTime.MinValue;
+        private bool waveBack = false;
+
         private void StartSongTransition(Color target)
         {
+            waveBack = (DateTime.UtcNow - skippedBackUtc).TotalSeconds < 8; // several quick presses all count
             if (!this.Visible)
             {
                 fadeTimer.Stop();
@@ -3610,7 +3616,7 @@ namespace SpotifyOverlay
             float eased = 1f - (1f - fadeProgress) * (1f - fadeProgress);
             RectangleF shape = ShapeRect();
             float band = shape.Width * 0.45f;
-            float x = shape.X - band + eased * (shape.Width + band);
+            float x = waveBack ? shape.Right - eased * (shape.Width + band) : shape.X - band + eased * (shape.Width + band);
             int alpha = (int)(120 * Math.Sin(Math.PI * fadeProgress));
             if (alpha < 3) return;
             Color light = GdiHelpers.ShiftLightness(fadeTo, 0.08f);
@@ -3618,7 +3624,7 @@ namespace SpotifyOverlay
             using (LinearGradientBrush br = new LinearGradientBrush(new RectangleF(r.X - 1f, r.Y, r.Width + 2f, r.Height), Color.Transparent, light, LinearGradientMode.Horizontal))
             {
                 ColorBlend blend = new ColorBlend();
-                blend.Positions = new float[] { 0f, 0.65f, 1f };
+                blend.Positions = new float[] { 0f, waveBack ? 0.35f : 0.65f, 1f };
                 blend.Colors = new Color[] { Color.FromArgb(0, light), Color.FromArgb(alpha, light), Color.FromArgb(0, light) };
                 br.InterpolationColors = blend;
                 g.FillRectangle(br, r);
@@ -4680,8 +4686,17 @@ namespace SpotifyOverlay
             try { this.BeginInvoke(action); } catch { }
         }
 
+        private volatile bool controlPending = false;
+        private DateTime manualSkipUtc = DateTime.MinValue;
+
         private void ApiControlAsync(string method, string url, byte fallbackKey)
         {
+            // Spotify is holding back requests and one press is already waiting: do not pile up more of them
+            if (controlPending && DateTime.UtcNow < rateLimitUntilUtc) { ShowStatus("Spotify bremst kurz, gleich geht es weiter"); return; }
+            controlPending = true;
+            if (method == "POST") skippedBackUtc = url.EndsWith("/previous", StringComparison.Ordinal) ? DateTime.UtcNow : DateTime.MinValue;
+            string uriBefore = currentTrackUri;
+            bool playingBefore = isPlaying;
             Task.Run(delegate
             {
                 try
@@ -4694,11 +4709,12 @@ namespace SpotifyOverlay
                         // next / previous: a manual skip, not a playback fault
                         rapidSkipCount = 0;
                         lastObservedTrackUri = "";
+                        manualSkipUtc = DateTime.UtcNow;
                         if (url.EndsWith("/next", StringComparison.Ordinal) && (!otherDevicePlaying || chosenDeviceId != "")) QueuePendingAutoplay();
                     }
                     try
                     {
-                        ApiRequest(method, targetUrl, null);
+                        ApiRequestPatient(method, targetUrl, null);
                     }
                     catch (WebException wex)
                     {
@@ -4722,14 +4738,23 @@ namespace SpotifyOverlay
                         AudioMixerHelper.SetAppVolume("spotify_player", volSlider.Value);
                     }
 
-                    System.Threading.Thread.Sleep(220);
-                    SafeUi(delegate { PollNowPlayingAsync(); });
+                    // Spotify reports the change a little late: ask again soon instead of showing the old song for seconds
+                    controlPending = false;
+                    if (skippedBackUtc != DateTime.MinValue) skippedBackUtc = DateTime.UtcNow;
+                    int[] waits = new int[] { 220, 450, 700, 1000 };
+                    for (int i = 0; i < waits.Length; i++)
+                    {
+                        System.Threading.Thread.Sleep(waits[i]);
+                        if (currentTrackUri != uriBefore || isPlaying != playingBefore) break;
+                        SafeUi(delegate { PollNowPlayingAsync(); });
+                    }
                 }
                 catch (Exception ex)
                 {
                     DebugLog("ApiControlAsync fallback media key (" + url + "): " + ex.Message);
                     SendMediaKey(fallbackKey);
                 }
+                finally { controlPending = false; }
             });
         }
 
@@ -4741,7 +4766,7 @@ namespace SpotifyOverlay
                 {
                     string devId = GetControlDeviceId();
                     string url = AppendQueryParam("https://api.spotify.com/v1/me/player/seek?position_ms=" + positionMs, "device_id", devId);
-                    ApiRequest("PUT", url, null);
+                    ApiRequestPatient("PUT", url, null);
                 }
                 catch (Exception ex)
                 {
@@ -4763,10 +4788,11 @@ namespace SpotifyOverlay
                 {
                     string devId = GetControlDeviceId();
                     string url = AppendQueryParam("https://api.spotify.com/v1/me/player/shuffle?state=" + (nextState ? "true" : "false"), "device_id", devId);
-                    ApiRequest("PUT", url, null);
+                    ApiRequestPatient("PUT", url, null);
                 }
                 catch (Exception ex)
                 {
+                    SafeUi(delegate { isShuffle = btnShuffle.IsActive = !nextState; btnShuffle.Invalidate(); ShowStatus("Zufallswiedergabe nicht geändert"); });
                     DebugLog("ToggleShuffleAsync failed: " + ex.Message);
                 }
             });
@@ -4793,9 +4819,32 @@ namespace SpotifyOverlay
             btnMute.Invalidate();
         }
 
+        // Waits out a rate limit, unless something newer was started meanwhile (false)
+        private bool StartPlayback(string url, string body, int gen)
+        {
+            for (int attempt = 1; ; attempt++)
+            {
+                if (gen != autoplayGeneration) return false;
+                try
+                {
+                    ApiRequest("PUT", url, body);
+                    return true;
+                }
+                catch (WebException wex)
+                {
+                    int code;
+                    ReadWebExceptionDetails(wex, out code);
+                    double waitMs = (rateLimitUntilUtc - DateTime.UtcNow).TotalMilliseconds;
+                    if (code != 429 || waitMs > 15000 || attempt == 3) throw;
+                    System.Threading.Thread.Sleep((int)Math.Max(0, waitMs) + 300);
+                }
+            }
+        }
+
         private void PlayTrackAsync(MediaItem item)
         {
             lblFooterStatus.Text = "Starte: " + item.Title;
+            skippedBackUtc = DateTime.MinValue;
             int playGen = ++autoplayGeneration; // a newer click makes this start obsolete
             lock (autoplayLock) { pendingAutoplay.Clear(); pendingAutoplaySeed = ""; }
             Task.Run(delegate
@@ -4829,8 +4878,7 @@ namespace SpotifyOverlay
                     bool started = false;
                     try
                     {
-                        ApiRequest("PUT", playUrl, primaryBody);
-                        started = true;
+                        started = StartPlayback(playUrl, primaryBody, playGen);
                     }
                     catch (WebException wex)
                     {
@@ -4845,15 +4893,13 @@ namespace SpotifyOverlay
                             playUrl = AppendQueryParam("https://api.spotify.com/v1/me/player/play", "device_id", devId);
                             try
                             {
-                                ApiRequest("PUT", playUrl, primaryBody);
-                                started = true;
+                                started = StartPlayback(playUrl, primaryBody, playGen);
                             }
                             catch (WebException)
                             {
                                 if (contextBody != null && !string.IsNullOrEmpty(item.Uri))
                                 {
-                                    ApiRequest("PUT", playUrl, urisBody);
-                                    started = true;
+                                    started = StartPlayback(playUrl, urisBody, playGen);
                                 }
                                 else throw;
                             }
@@ -4861,8 +4907,7 @@ namespace SpotifyOverlay
                         else if ((code == 400 || code == 403) && contextBody != null && !string.IsNullOrEmpty(item.Uri))
                         {
                             DebugLog("PlayTrackAsync context_uri returned HTTP " + code + " -> retrying with direct uris.");
-                            ApiRequest("PUT", playUrl, urisBody);
-                            started = true;
+                            started = StartPlayback(playUrl, urisBody, playGen);
                         }
                         else
                         {
@@ -4870,7 +4915,8 @@ namespace SpotifyOverlay
                         }
                     }
 
-                    if (started && !isMuted && volSlider.Value > 0.01f)
+                    if (!started) return; // something newer was started
+                    if (!isMuted && volSlider.Value > 0.01f)
                     {
                         AudioMixerHelper.SetAppVolume("spotify_player", volSlider.Value);
                     }
@@ -5270,10 +5316,10 @@ namespace SpotifyOverlay
                         if (!string.IsNullOrEmpty(lastObservedTrackUri) && uri != lastObservedTrackUri)
                         {
                             double secsSinceChange = (DateTime.UtcNow - lastTrackChangeUtc).TotalSeconds;
-                            if (secsSinceChange > 0.4 && secsSinceChange < 12.0 && lastObservedProgressMs < 10000)
+                            if (secsSinceChange > 0.4 && secsSinceChange < 12.0 && lastObservedProgressMs < 10000 && (DateTime.UtcNow - manualSkipUtc).TotalSeconds > 6)
                             {
                                 rapidSkipCount++;
-                                DebugLog("Rapid track change detected (#" + rapidSkipCount + "): prevProg=" + lastObservedProgressMs + "ms, dt=" + secsSinceChange.ToString("0.1") + "s -> " + title);
+                                DebugLog("Rapid track change detected (#" + rapidSkipCount + "): prevProg=" + lastObservedProgressMs + "ms, dt=" + secsSinceChange.ToString("0.0") + "s -> " + title);
                                 if (rapidSkipCount >= 3)
                                 {
                                     CheckBackendLogForAudioErrors(true);
@@ -5482,7 +5528,7 @@ namespace SpotifyOverlay
             {
                 try
                 {
-                    ApiRequest("POST", AppendQueryParam("https://api.spotify.com/v1/me/player/queue?uri=" + Uri.EscapeDataString(uris[i].Uri), "device_id", devId), null);
+                    ApiRequestPatient("POST", AppendQueryParam("https://api.spotify.com/v1/me/player/queue?uri=" + Uri.EscapeDataString(uris[i].Uri), "device_id", devId), null);
                     lock (autoplayLock) { userQueued.Add(uris[i].Uri); }
                     queued++;
                 }
