@@ -1,6 +1,6 @@
 {
-  "version": "1.6.0",
-  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip?v=1.6.0",
-  "sha256": "b38c1100fe2a1390c83f23118c7f741ab5cc51a05b8c5df07cfa032f4072a172",
-  "notes": "Neu: Ohne Maus schrumpft das Overlay weich auf Cover, Titel und Fortschritt, beim Darüberfahren wächst es wieder. Zuletzt gespielte oder ergänzte Playlists stehen oben."
+  "version": "1.6.1",
+  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip?v=1.6.1",
+  "sha256": "ab5cc320182ecc5d4b64af97213e27043f3da0939c829e937e0ee1f23181abba",
+  "notes": "Aufgeräumt: Das Suchfeld erscheint nur noch im Tab Suche, die Listen haben dafür mehr Platz."
 }
