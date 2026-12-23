@@ -1,6 +1,6 @@
 {
-  "version": "1.5.0",
-  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip?v=1.5.0",
-  "sha256": "562cb92a3a265f6b751162ec6a38eced7af5d6c65560e8b7a72376a31efde3a9",
-  "notes": "Aufgeräumtes Menü, Plus neben dem Herz zum Hinzufügen in eine Playlist, Warteschlange oben im Overlay, Pfeil zum Ausklappen und Suchverlauf direkt beim Klick ins Suchfeld."
+  "version": "1.5.1",
+  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip?v=1.5.1",
+  "sha256": "1c07e7920df475c5bbecc56981fe21081b168331a2576441770eee757e076b26",
+  "notes": "Das Plus zeigt deine Playlists jetzt als Liste mit Covern. Menü aufgeräumt, Statusmeldungen unten bleiben nicht mehr stehen."
 }
