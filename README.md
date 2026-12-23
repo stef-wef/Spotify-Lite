@@ -60,7 +60,7 @@ Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB be
 ## Projektstruktur (für Entwickler)
 
 ```text
-release/Spotify_Lite_fuer_Freunde.zip  Fertiges 1-Klick-Installationspaket
+release/Spotify_Lite.zip  Fertiges 1-Klick-Installationspaket
 Start_und_Installieren.bat             1-Klick-Installer (auch für GitHub-ZIP)
 version.json                           Auto-Update-Manifest
 src/Overlay.cs                         Quellcode des C# WinForms Overlays

@@ -17,12 +17,12 @@ if exist "%BASE%app\SpotifyOverlay.exe" (
     set "SRC=%BASE%app"
 ) else if exist "%BASE%Spotify Lite\app\SpotifyOverlay.exe" (
     set "SRC=%BASE%Spotify Lite\app"
-) else if exist "%BASE%release\Spotify_Lite_fuer_Freunde.zip" (
+) else if exist "%BASE%release\Spotify_Lite.zip" (
     echo [0/4] GitHub-Archiv erkannt - entpacke Installationspaket ...
     set "TEMP_EXT=%TEMP%\SpotifyLite_InstallSrc"
     if exist "!TEMP_EXT!" rd /s /q "!TEMP_EXT!" >nul 2>&1
     mkdir "!TEMP_EXT!" >nul 2>&1
-    set "SL_ZIP=%BASE%release\Spotify_Lite_fuer_Freunde.zip"
+    set "SL_ZIP=%BASE%release\Spotify_Lite.zip"
     set "SL_EXT=!TEMP_EXT!"
     powershell -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -LiteralPath $env:SL_ZIP -DestinationPath $env:SL_EXT -Force"
     if exist "!TEMP_EXT!\Spotify Lite\app" set "SRC=!TEMP_EXT!\Spotify Lite\app"
@@ -101,7 +101,7 @@ if not exist "%DEST%\SpotifyOverlay.exe" (
 if not exist "%DEST%\spotify_player.exe" (
     echo [WARNUNG] spotify_player.exe wurde nicht gefunden.
     echo           Bitte lade das fertige Komplettpaket herunter:
-    echo           release\Spotify_Lite_fuer_Freunde.zip
+    echo           release\Spotify_Lite.zip
     echo.
 )
 
