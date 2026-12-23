@@ -1,6 +1,6 @@
 {
-  "version": "1.6.2",
-  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip?v=1.6.2",
-  "sha256": "7dd0b9e477165a95641216847c52b2b156b26db298fcecd2163f677a0d3e76e8",
-  "notes": "Schöneres Ausklappen und Zuklappen: Das Widget fährt weich auf und zu, die Zeilen gleiten nacheinander herein und der Pfeil dreht sich."
+  "version": "1.6.3",
+  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip?v=1.6.3",
+  "sha256": "41c2bd4c42c38a7c8d17d5ae2c1ddb0008be9939d1a036a68c5a361a8d31abee",
+  "notes": "Farbwelle läuft beim Zurückspringen in die Gegenrichtung. Songwechsel, Pause und Weiter werden schneller angezeigt und gehen nicht mehr verloren, wenn Spotify kurz bremst."
 }
