@@ -1,6 +1,6 @@
 {
-  "version": "1.6.6",
-  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/2eda0afccee8d25e3a5989e5063db3c42d516be3/release/Spotify_Lite.zip",
-  "sha256": "e4226ad6684383740a520633764c1258e56eacd871507145bf8623f0c282ee94",
-  "notes": "Die Liste öffnet nach oben, wenn das Widget unten am Bildschirm ist. Farbwelle läuft beim Zurückspringen in die Gegenrichtung, Songwechsel werden schneller angezeigt. Debug-Log neu bei den drei Punkten, Fehlermeldungen nennen den genauen Grund."
+  "version": "1.6.7",
+  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/9d87c2ac355bb4b4012afde335180fc46eca70e5/release/Spotify_Lite.zip",
+  "sha256": "4b7b518fce3a7bfcfea37adf97906eaae9c8c2faeba9b883ae02a081f7a4d875",
+  "notes": "Das Aus- und Einklappen läuft jetzt weich, ohne Sprung am Anfang: Die Einträge gleiten nacheinander herein. Klappt nach oben und nach unten."
 }
