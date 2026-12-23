@@ -1,5 +1,5 @@
 {
-  "version": "1.1.1",
+  "version": "1.1.2",
   "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite_fuer_Freunde.zip",
-  "notes": "Installer funktioniert jetzt auch mit GitHub 'Download ZIP' + Auto-Kompilier-Fallback"
+  "notes": "Fix für Spotify-Login (Schritt 2/2 Audio-Verbindung): Getrennte OAuth-Redirect-URIs für Playlists (/ncspot_login) und Audio-Streaming (/login)"
 }

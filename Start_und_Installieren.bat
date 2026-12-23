@@ -85,7 +85,10 @@ echo [2/3] Erstelle Verknuepfungen (Desktop ^& Startmenue) ...
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws = New-Object -ComObject WScript.Shell; $d = Join-Path $env:LOCALAPPDATA 'SpotifyLite\app'; foreach ($lp in @((Join-Path $env:USERPROFILE 'Desktop\Spotify Lite.lnk'), (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Spotify Lite.lnk'))) { $s = $ws.CreateShortcut($lp); $s.TargetPath = (Join-Path $d 'SpotifyOverlay.exe'); $s.WorkingDirectory = $d; $s.IconLocation = (Join-Path $d 'SpotifyLite.ico') + ',0'; $s.Description = 'Spotify Lite starten'; $s.Save() }"
 
 echo [3/3] Starte Spotify Lite ...
-if not exist "%DEST%\cache\d420a117a32841c2b3474932e49fb54b_token.json" (
+set "NEED_LOGIN=0"
+if not exist "%DEST%\cache\d420a117a32841c2b3474932e49fb54b_token.json" set "NEED_LOGIN=1"
+if not exist "%DEST%\cache\credentials.json" set "NEED_LOGIN=1"
+if "!NEED_LOGIN!"=="1" (
     echo.
     echo ------------------------------------------------
     echo Starte Spotify Lite ^& oeffne Browser automatisch

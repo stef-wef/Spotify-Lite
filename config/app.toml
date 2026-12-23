@@ -1,6 +1,6 @@
 enable_streaming = "Always"
 enable_media_control = true
-login_redirect_uri = "http://127.0.0.1:8989/ncspot_login"
+login_redirect_uri = "http://127.0.0.1:8989/login"
 playback_format = "{track} - {artists}"
 
 [device]

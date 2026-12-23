@@ -7,7 +7,9 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.IO;
 using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -1823,9 +1825,13 @@ namespace SpotifyOverlay
         private bool startedBackendMyself = false;
         private bool loginInProgress = false;
         private bool updateInProgress = false;
-        private const string AppVersion = "1.1.1";
+        private const string AppVersion = "1.1.2";
         private const string UpdateManifestUrl = "https://github.com/stef-wef/Spotify-Lite/raw/main/version.json";
         private const string TokenFileName = "d420a117a32841c2b3474932e49fb54b_token.json";
+        private const string WebApiClientId = "d420a117a32841c2b3474932e49fb54b";
+        private const string WebApiRedirectUri = "http://127.0.0.1:8989/ncspot_login";
+        private const string StreamingRedirectUri = "http://127.0.0.1:8989/login";
+        private const string WebApiScopes = "user-read-playback-state user-modify-playback-state user-read-currently-playing app-remote-control streaming playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public user-follow-modify user-follow-read user-read-playback-position user-top-read user-read-recently-played user-library-modify user-library-read";
 
         private bool IsPortableConfigMode()
         {
@@ -1963,7 +1969,7 @@ namespace SpotifyOverlay
                 Application.AddMessageFilter(this);
                 EnsureHiddenBackendRunning();
                 SyncBackendVolume();
-                if (autoLoginOnStart && string.IsNullOrEmpty(ReadAccessToken()))
+                if ((autoLoginOnStart && !HasCompleteLogin()) || (IsPortableConfigMode() && HasWebApiTokenInActiveCache() && !HasStreamingCredentials()))
                 {
                     StartInteractiveLogin();
                 }
@@ -2520,7 +2526,7 @@ namespace SpotifyOverlay
             btnTerminal.GlyphFont = fontBtnSmall;
             btnTerminal.Click += delegate
             {
-                if (string.IsNullOrEmpty(ReadAccessToken())) StartInteractiveLogin();
+                if (!HasCompleteLogin()) StartInteractiveLogin();
                 else RestartHiddenBackend();
             };
             tip.SetToolTip(btnTerminal, "Audio-Engine neu starten / Spotify Login");
@@ -2847,6 +2853,60 @@ namespace SpotifyOverlay
         }
 
         // --- Spotify Web API ---
+        private string GetActiveTokenPath()
+        {
+            return Path.Combine(GetActiveCacheDir(), TokenFileName);
+        }
+
+        private string GetActiveCredentialsPath()
+        {
+            return Path.Combine(GetActiveCacheDir(), "credentials.json");
+        }
+
+        private bool HasWebApiTokenInActiveCache()
+        {
+            try
+            {
+                string p = GetActiveTokenPath();
+                if (!File.Exists(p)) return false;
+                string json = File.ReadAllText(p, Encoding.UTF8);
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                Dictionary<string, object> dict = ser.Deserialize<Dictionary<string, object>>(json);
+                if (dict == null) return false;
+                string at = SafeStr(dict, "access_token");
+                string rt = SafeStr(dict, "refresh_token");
+                return !string.IsNullOrEmpty(at) && !string.IsNullOrEmpty(rt);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private bool HasStreamingCredentials()
+        {
+            try
+            {
+                string p = GetActiveCredentialsPath();
+                if (!File.Exists(p)) return false;
+                FileInfo fi = new FileInfo(p);
+                return fi.Length > 10;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private bool HasCompleteLogin()
+        {
+            if (IsPortableConfigMode())
+            {
+                return HasWebApiTokenInActiveCache() && HasStreamingCredentials();
+            }
+            return !string.IsNullOrEmpty(ReadAccessToken()) && HasStreamingCredentials();
+        }
+
         private string ReadAccessToken()
         {
             List<string> candidates = new List<string>();
@@ -2854,8 +2914,11 @@ namespace SpotifyOverlay
             {
                 candidates.Add(Path.Combine(GetPortableCacheDir(), TokenFileName));
             }
-            candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache", "spotify-player", TokenFileName));
-            candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ncspot", "rspotify_token.json"));
+            else
+            {
+                candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache", "spotify-player", TokenFileName));
+                candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ncspot", "rspotify_token.json"));
+            }
 
             for (int i = 0; i < candidates.Count; i++)
             {
@@ -3285,8 +3348,8 @@ namespace SpotifyOverlay
         {
             if (loginInProgress) return;
 
-            bool hasToken = !string.IsNullOrEmpty(ReadAccessToken());
-            if (!hasToken)
+            bool completeLogin = HasCompleteLogin();
+            if (!completeLogin)
             {
                 if (btnTerminal.Glyph != "Login")
                 {
@@ -3298,8 +3361,17 @@ namespace SpotifyOverlay
                     backendOnline = false;
                     statusDot.Invalidate();
                 }
-                lblArtist.Text = "Nicht angemeldet • Klicke auf Login";
-                lblFooterStatus.Text = "Bitte zuerst bei Spotify anmelden";
+                bool hasWebOnly = IsPortableConfigMode() ? HasWebApiTokenInActiveCache() : !string.IsNullOrEmpty(ReadAccessToken());
+                if (hasWebOnly && !HasStreamingCredentials())
+                {
+                    lblArtist.Text = "Audio-Login fehlt • Klicke auf Login";
+                    lblFooterStatus.Text = "Schritt 2/2 fehlt — Klicke auf Login";
+                }
+                else
+                {
+                    lblArtist.Text = "Nicht angemeldet • Klicke auf Login";
+                    lblFooterStatus.Text = "Bitte zuerst bei Spotify anmelden";
+                }
                 return;
             }
             else if (btnTerminal.Glyph != "↻ Engine")
@@ -3817,6 +3889,394 @@ namespace SpotifyOverlay
             return line.Substring(idx, end - idx);
         }
 
+        private static string Base64UrlEncode(byte[] bytes)
+        {
+            return Convert.ToBase64String(bytes)
+                .Replace("+", "-")
+                .Replace("/", "_")
+                .Replace("=", "");
+        }
+
+        private static string GenerateRandomBase64Url(int byteLen)
+        {
+            byte[] buf = new byte[byteLen];
+            using (RNGCryptoServiceProvider rng = new RNGCryptoServiceProvider())
+            {
+                rng.GetBytes(buf);
+            }
+            return Base64UrlEncode(buf);
+        }
+
+        private static string ComputePkceChallenge(string verifier)
+        {
+            byte[] ascii = Encoding.ASCII.GetBytes(verifier);
+            using (SHA256 sha = SHA256.Create())
+            {
+                return Base64UrlEncode(sha.ComputeHash(ascii));
+            }
+        }
+
+        private static Dictionary<string, string> ParseQueryString(string query)
+        {
+            Dictionary<string, string> map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrEmpty(query)) return map;
+            if (query.StartsWith("?")) query = query.Substring(1);
+            string[] pairs = query.Split('&');
+            for (int i = 0; i < pairs.Length; i++)
+            {
+                if (string.IsNullOrEmpty(pairs[i])) continue;
+                int eq = pairs[i].IndexOf('=');
+                if (eq >= 0)
+                {
+                    string k = Uri.UnescapeDataString(pairs[i].Substring(0, eq).Replace('+', ' '));
+                    string v = Uri.UnescapeDataString(pairs[i].Substring(eq + 1).Replace('+', ' '));
+                    map[k] = v;
+                }
+                else
+                {
+                    string k = Uri.UnescapeDataString(pairs[i].Replace('+', ' '));
+                    map[k] = "";
+                }
+            }
+            return map;
+        }
+
+        private static void WriteHttpHtmlResponse(NetworkStream stream, string statusLine, string html)
+        {
+            try
+            {
+                byte[] body = Encoding.UTF8.GetBytes(html);
+                string header = "HTTP/1.1 " + statusLine + "\r\n"
+                    + "Content-Type: text/html; charset=utf-8\r\n"
+                    + "Content-Length: " + body.Length + "\r\n"
+                    + "Connection: close\r\n\r\n";
+                byte[] headerBytes = Encoding.ASCII.GetBytes(header);
+                stream.Write(headerBytes, 0, headerBytes.Length);
+                stream.Write(body, 0, body.Length);
+                stream.Flush();
+            }
+            catch { }
+        }
+
+        private bool RunWebApiPkceLogin(out string errMsg)
+        {
+            errMsg = "";
+            string codeVerifier = GenerateRandomBase64Url(48);
+            string codeChallenge = ComputePkceChallenge(codeVerifier);
+            string state = GenerateRandomBase64Url(18);
+
+            string authUrl = "https://accounts.spotify.com/authorize"
+                + "?response_type=code"
+                + "&client_id=" + Uri.EscapeDataString(WebApiClientId)
+                + "&scope=" + Uri.EscapeDataString(WebApiScopes)
+                + "&redirect_uri=" + Uri.EscapeDataString(WebApiRedirectUri)
+                + "&state=" + Uri.EscapeDataString(state)
+                + "&code_challenge_method=S256"
+                + "&code_challenge=" + Uri.EscapeDataString(codeChallenge);
+
+            string authCode = null;
+            TcpListener listener = null;
+
+            try
+            {
+                listener = new TcpListener(IPAddress.Loopback, 8989);
+                listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                listener.Start();
+
+                try
+                {
+                    Process.Start(new ProcessStartInfo(authUrl) { UseShellExecute = true });
+                    SafeUi(delegate
+                    {
+                        lblArtist.Text = "Schritt 1/2: Browser geöffnet — anmelden";
+                        lblFooterStatus.Text = "Schritt 1/2: Spotify-Login im Browser bestätigen...";
+                    });
+                }
+                catch
+                {
+                    SafeUi(delegate
+                    {
+                        try { Clipboard.SetText(authUrl); } catch { }
+                        MessageBox.Show(
+                            "Der Browser konnte nicht automatisch geöffnet werden.\nDer Login-Link wurde in die Zwischenablage kopiert — einfach im Browser einfügen:\n\n" + authUrl,
+                            "Spotify Lite Login (Schritt 1/2)",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Information);
+                    });
+                }
+
+                DateTime deadline = DateTime.UtcNow.AddMinutes(5);
+                while (DateTime.UtcNow < deadline && string.IsNullOrEmpty(authCode))
+                {
+                    if (!listener.Pending())
+                    {
+                        System.Threading.Thread.Sleep(100);
+                        continue;
+                    }
+
+                    using (TcpClient client = listener.AcceptTcpClient())
+                    {
+                        client.ReceiveTimeout = 3000;
+                        client.SendTimeout = 3000;
+                        using (NetworkStream ns = client.GetStream())
+                        {
+                            byte[] buffer = new byte[8192];
+                            int totalRead = 0;
+                            try
+                            {
+                                while (totalRead < buffer.Length)
+                                {
+                                    int n = ns.Read(buffer, totalRead, buffer.Length - totalRead);
+                                    if (n <= 0) break;
+                                    totalRead += n;
+                                    string partial = Encoding.ASCII.GetString(buffer, 0, totalRead);
+                                    if (partial.IndexOf("\r\n\r\n", StringComparison.Ordinal) >= 0)
+                                    {
+                                        break;
+                                    }
+                                }
+                            }
+                            catch { }
+
+                            if (totalRead <= 0) continue;
+
+                            string reqText = Encoding.ASCII.GetString(buffer, 0, totalRead);
+                            int lineEnd = reqText.IndexOf('\n');
+                            string firstLine = (lineEnd >= 0 ? reqText.Substring(0, lineEnd) : reqText).Trim();
+                            string[] parts = firstLine.Split(' ');
+                            if (parts.Length < 2)
+                            {
+                                WriteHttpHtmlResponse(ns, "400 Bad Request", "<html><body>Ungueltige Anfrage</body></html>");
+                                continue;
+                            }
+
+                            string target = parts[1];
+                            int qIdx = target.IndexOf('?');
+                            string reqPath = qIdx >= 0 ? target.Substring(0, qIdx) : target;
+                            string reqQuery = qIdx >= 0 ? target.Substring(qIdx + 1) : "";
+
+                            if (!string.Equals(reqPath, "/ncspot_login", StringComparison.OrdinalIgnoreCase))
+                            {
+                                WriteHttpHtmlResponse(ns, "404 Not Found", "<html><body>Not Found</body></html>");
+                                continue;
+                            }
+
+                            Dictionary<string, string> qParams = ParseQueryString(reqQuery);
+                            if (qParams.ContainsKey("error") && !string.IsNullOrEmpty(qParams["error"]))
+                            {
+                                errMsg = "Spotify-Login abgebrochen (" + qParams["error"] + ").";
+                                WriteHttpHtmlResponse(
+                                    ns,
+                                    "200 OK",
+                                    "<!DOCTYPE html><html><head><meta charset='utf-8'><title>Spotify Lite</title></head>"
+                                    + "<body style='background:#101111;color:#f4f6f5;font-family:Segoe UI,sans-serif;text-align:center;padding:48px;'>"
+                                    + "<h2>Login abgebrochen</h2><p>Du kannst dieses Fenster schließen und es in Spotify Lite erneut versuchen.</p></body></html>");
+                                return false;
+                            }
+
+                            if (!qParams.ContainsKey("code") || string.IsNullOrEmpty(qParams["code"]))
+                            {
+                                WriteHttpHtmlResponse(ns, "204 No Content", "");
+                                continue;
+                            }
+
+                            if (qParams.ContainsKey("state") && !string.Equals(qParams["state"], state, StringComparison.Ordinal))
+                            {
+                                WriteHttpHtmlResponse(ns, "400 Bad Request", "<html><body>State mismatch</body></html>");
+                                continue;
+                            }
+
+                            authCode = qParams["code"];
+                            WriteHttpHtmlResponse(
+                                ns,
+                                "200 OK",
+                                "<!DOCTYPE html><html><head><meta charset='utf-8'><title>Spotify Lite - Schritt 1/2</title></head>"
+                                + "<body style='background:#101111;color:#f4f6f5;font-family:Segoe UI,sans-serif;text-align:center;padding:48px;'>"
+                                + "<h2 style='color:#1db954;'>Schritt 1/2 erfolgreich!</h2>"
+                                + "<p>Spotify Lite öffnet jetzt automatisch <strong>Schritt 2/2</strong> (Audio-Verbindung).<br>Du kannst diesen Tab schließen.</p></body></html>");
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                errMsg = "Lokaler Login-Port 8989 konnte nicht geöffnet werden: " + ex.Message;
+                return false;
+            }
+            finally
+            {
+                if (listener != null)
+                {
+                    try { listener.Stop(); } catch { }
+                }
+            }
+
+            if (string.IsNullOrEmpty(authCode))
+            {
+                errMsg = "Zeitüberschreitung beim Spotify-Login (Schritt 1/2).";
+                return false;
+            }
+
+            try
+            {
+                string formBody = "grant_type=authorization_code"
+                    + "&code=" + Uri.EscapeDataString(authCode)
+                    + "&redirect_uri=" + Uri.EscapeDataString(WebApiRedirectUri)
+                    + "&client_id=" + Uri.EscapeDataString(WebApiClientId)
+                    + "&code_verifier=" + Uri.EscapeDataString(codeVerifier);
+
+                byte[] bodyBytes = Encoding.UTF8.GetBytes(formBody);
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create("https://accounts.spotify.com/api/token");
+                req.Method = "POST";
+                req.ContentType = "application/x-www-form-urlencoded";
+                req.ContentLength = bodyBytes.Length;
+                req.Timeout = 10000;
+                using (Stream st = req.GetRequestStream())
+                {
+                    st.Write(bodyBytes, 0, bodyBytes.Length);
+                }
+
+                string respJson = "";
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    respJson = sr.ReadToEnd();
+                }
+
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                Dictionary<string, object> parsed = ser.Deserialize<Dictionary<string, object>>(respJson);
+                string accessToken = SafeStr(parsed, "access_token");
+                string refreshToken = SafeStr(parsed, "refresh_token");
+                string scopeStr = SafeStr(parsed, "scope");
+                if (string.IsNullOrEmpty(scopeStr)) scopeStr = WebApiScopes;
+                int expiresIn = 3600;
+                if (parsed != null && parsed.ContainsKey("expires_in") && parsed["expires_in"] != null)
+                {
+                    try { expiresIn = Convert.ToInt32(parsed["expires_in"]); } catch { expiresIn = 3600; }
+                }
+
+                if (string.IsNullOrEmpty(accessToken) || string.IsNullOrEmpty(refreshToken))
+                {
+                    errMsg = "Spotify hat kein gültiges Token zurückgegeben.";
+                    return false;
+                }
+
+                string expiresAt = DateTime.UtcNow.AddSeconds(expiresIn)
+                    .ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ", System.Globalization.CultureInfo.InvariantCulture);
+
+                Dictionary<string, object> tokenObj = new Dictionary<string, object>();
+                tokenObj["access_token"] = accessToken;
+                tokenObj["expires_in"] = expiresIn;
+                tokenObj["expires_at"] = expiresAt;
+                tokenObj["refresh_token"] = refreshToken;
+                tokenObj["scope"] = scopeStr;
+
+                string cacheDir = GetActiveCacheDir();
+                if (!Directory.Exists(cacheDir)) Directory.CreateDirectory(cacheDir);
+                string tokenPath = GetActiveTokenPath();
+                File.WriteAllText(tokenPath, ser.Serialize(tokenObj), new UTF8Encoding(false));
+                return true;
+            }
+            catch (Exception ex)
+            {
+                errMsg = "Token-Austausch fehlgeschlagen: " + ex.Message;
+                return false;
+            }
+        }
+
+        private bool RunStreamingCredentialsLogin(string exe, out int exitCode, out string errMsg)
+        {
+            exitCode = 0;
+            errMsg = "";
+            if (HasStreamingCredentials()) return true;
+
+            SafeUi(delegate
+            {
+                lblArtist.Text = "Schritt 2/2: Audio-Login im Browser bestätigen";
+                lblFooterStatus.Text = "Schritt 2/2: Audio-Engine im Browser bestätigen...";
+            });
+
+            string args = (GetBackendCliArgs() + " -o login_redirect_uri=" + StreamingRedirectUri).Trim();
+
+            DataReceivedEventHandler handleLine = delegate(object sender, DataReceivedEventArgs e)
+            {
+                if (e == null || string.IsNullOrEmpty(e.Data)) return;
+                string url = ExtractSpotifyAuthUrl(e.Data);
+                if (string.IsNullOrEmpty(url)) return;
+
+                // spotify_player.exe already calls open::that_in_background(auth_url);
+                // do NOT call Process.Start(url) to avoid opening duplicate browser tabs.
+                if (url.IndexOf("65b708073fc0480ea92a077233ca87bd", StringComparison.OrdinalIgnoreCase) >= 0
+                    && url.IndexOf("ncspot_login", StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    SafeUi(delegate
+                    {
+                        lblArtist.Text = "Schritt 2/2: Browser geöffnet — bestätigen";
+                        lblFooterStatus.Text = "Schritt 2/2: Audio-Engine im Browser bestätigen...";
+                    });
+                }
+            };
+
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = exe;
+                psi.Arguments = args;
+                psi.WorkingDirectory = Path.GetDirectoryName(exe);
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                psi.RedirectStandardInput = true;
+
+                using (Process proc = new Process())
+                {
+                    proc.StartInfo = psi;
+                    proc.OutputDataReceived += handleLine;
+                    proc.ErrorDataReceived += handleLine;
+                    proc.Start();
+                    proc.BeginOutputReadLine();
+                    proc.BeginErrorReadLine();
+
+                    DateTime deadline = DateTime.UtcNow.AddMinutes(5);
+                    while (DateTime.UtcNow < deadline)
+                    {
+                        if (HasStreamingCredentials())
+                        {
+                            System.Threading.Thread.Sleep(400);
+                            if (!proc.HasExited)
+                            {
+                                try { proc.Kill(); } catch { }
+                            }
+                            System.Threading.Thread.Sleep(300);
+                            return true;
+                        }
+
+                        if (proc.HasExited)
+                        {
+                            exitCode = proc.ExitCode;
+                            System.Threading.Thread.Sleep(250);
+                            return HasStreamingCredentials();
+                        }
+
+                        System.Threading.Thread.Sleep(250);
+                    }
+
+                    if (!proc.HasExited)
+                    {
+                        try { proc.Kill(); } catch { }
+                    }
+                    errMsg = "Zeitüberschreitung beim Audio-Login (Schritt 2/2).";
+                    return HasStreamingCredentials();
+                }
+            }
+            catch (Exception ex)
+            {
+                errMsg = "Audio-Login konnte nicht gestartet werden: " + ex.Message;
+                return false;
+            }
+        }
+
         private void StartInteractiveLogin()
         {
             if (loginInProgress) return;
@@ -3839,91 +4299,32 @@ namespace SpotifyOverlay
             btnTerminal.Glyph = "Login...";
             btnTerminal.Invalidate();
 
-            string args = (GetBackendCliArgs() + " authenticate").Trim();
             Task.Run(delegate
             {
                 int exitCode = 0;
-                bool startFailed = false;
-                string startErr = "";
-                string lastOpenedUrl = "";
-                object urlLock = new object();
+                string errMsg = "";
+                bool phase1Ok = HasWebApiTokenInActiveCache();
+                bool phase2Ok = false;
 
-                DataReceivedEventHandler handleLine = delegate(object sender, DataReceivedEventArgs e)
+                if (!phase1Ok)
                 {
-                    if (e == null || string.IsNullOrEmpty(e.Data)) return;
-                    string url = ExtractSpotifyAuthUrl(e.Data);
-                    if (string.IsNullOrEmpty(url)) return;
-
-                    bool shouldOpen = false;
-                    lock (urlLock)
+                    phase1Ok = RunWebApiPkceLogin(out errMsg);
+                    if (phase1Ok)
                     {
-                        if (url != lastOpenedUrl)
-                        {
-                            lastOpenedUrl = url;
-                            shouldOpen = true;
-                        }
-                    }
-
-                    if (shouldOpen)
-                    {
-                        try
-                        {
-                            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-                            SafeUi(delegate
-                            {
-                                lblArtist.Text = "Browser geöffnet — bei Spotify anmelden";
-                                lblFooterStatus.Text = "Im Browser anmelden & bestätigen...";
-                            });
-                        }
-                        catch
-                        {
-                            SafeUi(delegate
-                            {
-                                try { Clipboard.SetText(url); } catch { }
-                                MessageBox.Show(
-                                    "Der Browser konnte nicht automatisch geöffnet werden.\nDer Login-Link wurde in die Zwischenablage kopiert — einfach im Browser einfügen:\n\n" + url,
-                                    "Spotify Lite Login",
-                                    MessageBoxButtons.OK,
-                                    MessageBoxIcon.Information);
-                            });
-                        }
-                    }
-                };
-
-                try
-                {
-                    ProcessStartInfo psi = new ProcessStartInfo();
-                    psi.FileName = exe;
-                    psi.Arguments = args;
-                    psi.WorkingDirectory = Path.GetDirectoryName(exe);
-                    psi.UseShellExecute = false;
-                    psi.CreateNoWindow = true;
-                    psi.RedirectStandardOutput = true;
-                    psi.RedirectStandardError = true;
-                    psi.RedirectStandardInput = true;
-
-                    using (Process proc = new Process())
-                    {
-                        proc.StartInfo = psi;
-                        proc.OutputDataReceived += handleLine;
-                        proc.ErrorDataReceived += handleLine;
-                        proc.Start();
-                        proc.BeginOutputReadLine();
-                        proc.BeginErrorReadLine();
-                        proc.WaitForExit();
-                        exitCode = proc.ExitCode;
+                        // Give Windows a brief moment to fully release loopback port 8989 before Phase 2 binds it
+                        System.Threading.Thread.Sleep(250);
                     }
                 }
-                catch (Exception ex)
+
+                if (phase1Ok)
                 {
-                    startFailed = true;
-                    startErr = ex.Message;
+                    phase2Ok = RunStreamingCredentialsLogin(exe, out exitCode, out errMsg);
                 }
 
                 SafeUi(delegate
                 {
                     loginInProgress = false;
-                    bool ok = !string.IsNullOrEmpty(ReadAccessToken());
+                    bool ok = HasCompleteLogin();
 
                     if (exitCode == -1073741515) // 0xC0000135: missing VC++ runtime DLL
                     {
@@ -3933,16 +4334,16 @@ namespace SpotifyOverlay
                             MessageBoxButtons.OK,
                             MessageBoxIcon.Error);
                     }
-                    else if (startFailed)
+                    else if (!ok && !string.IsNullOrEmpty(errMsg))
                     {
                         MessageBox.Show(
-                            "Login konnte nicht gestartet werden:\n" + startErr,
-                            "Spotify Lite",
+                            errMsg,
+                            "Spotify Lite Login",
                             MessageBoxButtons.OK,
-                            MessageBoxIcon.Error);
+                            MessageBoxIcon.Warning);
                     }
 
-                    if (ok)
+                    if (ok && phase2Ok)
                     {
                         btnTerminal.Glyph = "↻ Engine";
                         btnTerminal.Invalidate();
@@ -3955,8 +4356,16 @@ namespace SpotifyOverlay
                     {
                         btnTerminal.Glyph = "Login";
                         btnTerminal.Invalidate();
-                        lblArtist.Text = "Nicht angemeldet • Klicke auf Login";
-                        lblFooterStatus.Text = "Login nicht abgeschlossen";
+                        if (HasWebApiTokenInActiveCache() && !HasStreamingCredentials())
+                        {
+                            lblArtist.Text = "Audio-Login fehlt • Klicke auf Login";
+                            lblFooterStatus.Text = "Schritt 2/2 nicht abgeschlossen";
+                        }
+                        else
+                        {
+                            lblArtist.Text = "Nicht angemeldet • Klicke auf Login";
+                            lblFooterStatus.Text = "Login nicht abgeschlossen";
+                        }
                     }
                 });
             });
@@ -3985,15 +4394,24 @@ namespace SpotifyOverlay
         private void EnsureHiddenBackendRunning()
         {
             if (IsSpotifyPlayerRunning()) return;
-            if (string.IsNullOrEmpty(ReadAccessToken()))
+            if (!HasCompleteLogin())
             {
                 backendOnline = false;
                 statusDot.Invalidate();
                 lblTrack.Text = "Spotify Lite";
-                lblArtist.Text = "Nicht angemeldet • Klicke auf Login";
+                bool hasWebOnly = IsPortableConfigMode() ? HasWebApiTokenInActiveCache() : !string.IsNullOrEmpty(ReadAccessToken());
+                if (hasWebOnly && !HasStreamingCredentials())
+                {
+                    lblArtist.Text = "Audio-Login fehlt • Klicke auf Login";
+                    lblFooterStatus.Text = "Schritt 2/2 fehlt — Klicke auf Login";
+                }
+                else
+                {
+                    lblArtist.Text = "Nicht angemeldet • Klicke auf Login";
+                    lblFooterStatus.Text = "Bitte zuerst bei Spotify anmelden";
+                }
                 btnTerminal.Glyph = "Login";
                 btnTerminal.Invalidate();
-                lblFooterStatus.Text = "Bitte zuerst bei Spotify anmelden";
                 return;
             }
             try
