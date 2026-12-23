@@ -132,7 +132,7 @@ echo - Ein-/Ausblenden: Alt + M
 echo - An Taskleiste anheften: Rechtsklick auf das
 echo   Desktop- oder Startmenue-Icon -^> An Taskleiste anheften
 echo - Rechtsklick aufs Tray-Symbol (bei der Uhr) fuer
-echo   Album-Farben, Konto wechseln, Debug-Log ^& Beenden
+echo   Sleep-Timer, Debug-Log ^& Beenden
 echo ================================================
 timeout /t 5 >nul
 endlocal

@@ -612,7 +612,8 @@ namespace SpotifyOverlay
             return g == "▶" || g == "⏸" || g == "⏮" || g == "⏭"
                 || g == "🔍" || g == "✕" || g == "×" || g == "🔀"
                 || g == "🔊" || g == "🔉" || g == "🔇"
-                || g == "♥" || g == "♡" || g == "🔁" || g == "🔂" || g == "⋯" || g == "📱";
+                || g == "♥" || g == "♡" || g == "🔁" || g == "🔂" || g == "⋯" || g == "📱"
+                || g == "+" || g == "⌄" || g == "⌃" || g == "☰";
         }
 
         private static void DrawVectorGlyph(Graphics g, string glyph, Color color, float w, float h, bool isCircle)
@@ -747,6 +748,34 @@ namespace SpotifyOverlay
                 using (SolidBrush br = new SolidBrush(color))
                 {
                     for (int i = -1; i <= 1; i++) g.FillEllipse(br, cx + i * 5f - 1.4f, cy - 1.4f, 2.8f, 2.8f);
+                }
+            }
+            else if (glyph == "+" || glyph == "⌄" || glyph == "⌃" || glyph == "☰")
+            {
+                using (Pen p = new Pen(color, 1.7f))
+                {
+                    p.StartCap = LineCap.Round;
+                    p.EndCap = LineCap.Round;
+                    p.LineJoin = LineJoin.Round;
+                    if (glyph == "+")
+                    {
+                        g.DrawLine(p, cx - 5.4f, cy, cx + 5.4f, cy);
+                        g.DrawLine(p, cx, cy - 5.4f, cx, cy + 5.4f);
+                    }
+                    else if (glyph == "☰")
+                    {
+                        // Queue: lines with a small play triangle
+                        g.DrawLine(p, cx - 6.2f, cy - 4.4f, cx + 6.2f, cy - 4.4f);
+                        g.DrawLine(p, cx - 6.2f, cy, cx + 0.2f, cy);
+                        g.DrawLine(p, cx - 6.2f, cy + 4.4f, cx + 0.2f, cy + 4.4f);
+                        using (SolidBrush br = new SolidBrush(color))
+                            g.FillPolygon(br, new PointF[] { new PointF(cx + 2.8f, cy - 1.4f), new PointF(cx + 2.8f, cy + 5.8f), new PointF(cx + 8f, cy + 2.2f) });
+                    }
+                    else
+                    {
+                        float d = glyph == "⌄" ? 1f : -1f;
+                        g.DrawLines(p, new PointF[] { new PointF(cx - 5f, cy - 2.4f * d), new PointF(cx, cy + 2.6f * d), new PointF(cx + 5f, cy - 2.4f * d) });
+                    }
                 }
             }
             else if (glyph == "📱")
@@ -2001,6 +2030,7 @@ namespace SpotifyOverlay
         private ModernButton btnExpand;
         private ModernButton btnHide;
         private ModernButton btnLike;
+        private ModernButton btnAdd;
         private ModernButton btnMenu;
         private ModernButton btnRepeat;
 
@@ -2109,7 +2139,7 @@ namespace SpotifyOverlay
         private string lastReportedBackendError = "";
         private readonly string debugLogPath;
         private const int MaxDebugLogBytes = 131072;
-        private const string AppVersion = "1.4.0";
+        private const string AppVersion = "1.5.0";
         private const string UpdateUrlPrefix = "https://github.com/stef-wef/Spotify-Lite/";
         private const string UpdateManifestUrl = "https://github.com/stef-wef/Spotify-Lite/raw/main/version.json";
         private const string TokenFileName = "d420a117a32841c2b3474932e49fb54b_token.json";
@@ -2635,46 +2665,66 @@ namespace SpotifyOverlay
             lblTrack.BackColor = Color.Transparent;
             lblTrack.Font = fontTrack;
             lblTrack.Location = new Point(72, 14);
-            lblTrack.Size = new Size(226, 22);
+            lblTrack.Size = new Size(190, 22);
             lblTrack.AutoEllipsis = true;
             lblTrack.Cursor = Cursors.SizeAll;
             lblTrack.MouseDown += DragWindow_MouseDown;
 
             lblArtist = new Label();
-            lblArtist.Text = "Bereit • Klicke auf die Lupe";
+            lblArtist.Text = "Bereit • Klicke auf den Pfeil";
             lblArtist.UseMnemonic = false;
             lblArtist.ForeColor = textMuted;
             lblArtist.BackColor = Color.Transparent;
             lblArtist.Font = fontArtist;
             lblArtist.Location = new Point(72, 37);
-            lblArtist.Size = new Size(226, 18);
+            lblArtist.Size = new Size(190, 18);
             lblArtist.AutoEllipsis = true;
             lblArtist.Cursor = Cursors.SizeAll;
             lblArtist.MouseDown += DragWindow_MouseDown;
 
             btnLike = new ModernButton();
             btnLike.Glyph = "♡";
-            btnLike.Location = new Point(302, 16);
-            btnLike.Size = new Size(32, 32);
+            btnLike.Location = new Point(264, 16);
+            btnLike.Size = new Size(28, 32);
             btnLike.CornerRadius = 9;
             btnLike.ForeNormal = textMuted;
             btnLike.Click += delegate { SetLiked(currentTrackUri, lblTrack.Text, !currentLiked); };
             tip.SetToolTip(btnLike, "Zu Lieblingssongs hinzufügen / entfernen");
 
+            btnAdd = new ModernButton();
+            btnAdd.Glyph = "+";
+            btnAdd.Location = new Point(293, 16);
+            btnAdd.Size = new Size(28, 32);
+            btnAdd.CornerRadius = 9;
+            btnAdd.ForeNormal = textMuted;
+            btnAdd.ForeHover = textPrimary;
+            btnAdd.Click += delegate { ShowAddToPlaylistMenu(currentTrackUri, lblTrack.Text); };
+            tip.SetToolTip(btnAdd, "Diesen Song zu einer Playlist hinzufügen");
+
+            btnQueue = new ModernButton();
+            btnQueue.Glyph = "☰";
+            btnQueue.Location = new Point(322, 16);
+            btnQueue.Size = new Size(28, 32);
+            btnQueue.CornerRadius = 9;
+            btnQueue.ForeNormal = textMuted;
+            btnQueue.ForeHover = textPrimary;
+            btnQueue.Click += delegate { ToggleQueueView(); };
+            tip.SetToolTip(btnQueue, "Warteschlange: was als Nächstes läuft");
+
             btnMenu = new ModernButton();
             btnMenu.Glyph = "⋯";
-            btnMenu.Location = new Point(338, 16);
-            btnMenu.Size = new Size(32, 32);
+            btnMenu.Location = new Point(351, 16);
+            btnMenu.Size = new Size(28, 32);
             btnMenu.CornerRadius = 9;
             btnMenu.ForeNormal = textMuted;
             btnMenu.ForeHover = textPrimary;
             btnMenu.Click += delegate { mainMenu.Show(btnMenu, new Point(0, btnMenu.Height + 2)); };
-            tip.SetToolTip(btnMenu, "Playlist, Sleep-Timer, Grösse und mehr");
+            tip.SetToolTip(btnMenu, "Einstellungen");
 
             btnExpand = new ModernButton();
-            btnExpand.Glyph = "🔍";
-            btnExpand.Location = new Point(376, 16);
-            btnExpand.Size = new Size(32, 32);
+            btnExpand.Glyph = "⌄";
+            btnExpand.Location = new Point(383, 16);
+            btnExpand.Size = new Size(30, 32);
             btnExpand.CornerRadius = 9;
             btnExpand.BaseBack = bgSurface;
             btnExpand.BorderNormal = Color.FromArgb(38, 43, 40);
@@ -2684,8 +2734,8 @@ namespace SpotifyOverlay
 
             btnHide = new ModernButton();
             btnHide.Glyph = "✕";
-            btnHide.Location = new Point(414, 16);
-            btnHide.Size = new Size(30, 32);
+            btnHide.Location = new Point(416, 16);
+            btnHide.Size = new Size(28, 32);
             btnHide.CornerRadius = 9;
             btnHide.BaseBack = Color.Transparent;
             btnHide.HoverBack = Color.FromArgb(46, 34, 34);
@@ -2812,6 +2862,8 @@ namespace SpotifyOverlay
             headerPanel.Controls.Add(lblTrack);
             headerPanel.Controls.Add(lblArtist);
             headerPanel.Controls.Add(btnLike);
+            headerPanel.Controls.Add(btnAdd);
+            headerPanel.Controls.Add(btnQueue);
             headerPanel.Controls.Add(btnMenu);
             headerPanel.Controls.Add(btnRepeat);
             headerPanel.Controls.Add(btnExpand);
@@ -2861,6 +2913,11 @@ namespace SpotifyOverlay
                 bool empty = string.IsNullOrEmpty(txtSearch.Text);
                 lblSearchPlaceholder.Visible = empty && !txtSearch.Focused;
                 btnClearSearch.Visible = !empty;
+                if (txtSearch.Focused && (showingRecentSearches || MatchingSearches().Count > 0)) OpenSearchHistory();
+            };
+            txtSearch.MouseDown += delegate(object s, MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Left && !showingRecentSearches && recentSearches.Count > 0) OpenSearchHistory();
             };
             txtSearch.GotFocus += delegate
             {
@@ -2896,7 +2953,11 @@ namespace SpotifyOverlay
             lblSearchPlaceholder.Location = new Point(32, 9);
             lblSearchPlaceholder.Size = new Size(220, 18);
             lblSearchPlaceholder.Cursor = Cursors.IBeam;
-            lblSearchPlaceholder.Click += delegate { txtSearch.Focus(); };
+            lblSearchPlaceholder.Click += delegate
+            {
+                txtSearch.Focus();
+                if (!showingRecentSearches && recentSearches.Count > 0) OpenSearchHistory();
+            };
 
             btnClearSearch = new ModernButton();
             btnClearSearch.Glyph = "×";
@@ -2969,19 +3030,6 @@ namespace SpotifyOverlay
             btnClearHistory.Visible = false;
             btnClearHistory.Click += delegate { ClearRecentSearches(); ShowRecentSearches(); };
             tip.SetToolTip(btnClearHistory, "Alle letzten Suchanfragen löschen");
-
-            btnQueue = new ModernButton();
-            btnQueue.Glyph = "Warteschlange";
-            btnQueue.Location = new Point(W - 116, 94);
-            btnQueue.Size = new Size(102, 24);
-            btnQueue.CornerRadius = 7;
-            btnQueue.BaseBack = bgSurface;
-            btnQueue.BorderNormal = Color.FromArgb(38, 43, 40);
-            btnQueue.ForeNormal = textMuted;
-            btnQueue.ForeHover = textPrimary;
-            btnQueue.GlyphFont = fontBtnSmall;
-            btnQueue.Click += delegate { LoadQueueAsync(false); };
-            tip.SetToolTip(btnQueue, "Was als Nächstes läuft");
 
             lblDrawerInfo = new Label();
             lblDrawerInfo.Text = "Deine Playlists";
@@ -3095,7 +3143,6 @@ namespace SpotifyOverlay
             drawerPanel.Controls.Add(tabSearch);
             drawerPanel.Controls.Add(btnBackPlaylists);
             drawerPanel.Controls.Add(btnClearHistory);
-            drawerPanel.Controls.Add(btnQueue);
             drawerPanel.Controls.Add(lblDrawerInfo);
             drawerPanel.Controls.Add(trackList);
             drawerPanel.Controls.Add(footerPanel);
@@ -3127,7 +3174,7 @@ namespace SpotifyOverlay
             tabLiked.IsActive = (activeTab == "liked"); tabLiked.Invalidate();
             tabRecent.IsActive = (activeTab == "recent"); tabRecent.Invalidate();
             tabSearch.IsActive = (activeTab == "search"); tabSearch.Invalidate();
-            btnQueue.IsActive = (activeTab == "queue"); btnQueue.Invalidate();
+            btnQueue.IsActive = (isExpanded && activeTab == "queue"); btnQueue.Invalidate();
         }
 
         private void ApplyAccentColor(Color accent)
@@ -3321,22 +3368,43 @@ namespace SpotifyOverlay
             SaveRecentSearches();
         }
 
+        // Earlier searches that fit the typed text; all of them if the field is empty or holds one of them
+        private List<string> MatchingSearches()
+        {
+            string q = txtSearch.Text.Trim();
+            List<string> hits = new List<string>();
+            for (int i = 0; i < recentSearches.Count; i++)
+            {
+                if (string.Equals(recentSearches[i], q, StringComparison.OrdinalIgnoreCase)) return new List<string>(recentSearches);
+                if (recentSearches[i].IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0) hits.Add(recentSearches[i]);
+            }
+            return hits;
+        }
+
+        private void OpenSearchHistory()
+        {
+            activeTab = "search";
+            UpdateTabStyles();
+            ShowRecentSearches();
+        }
+
         private void ShowRecentSearches()
         {
             viewGeneration++;
             showingRecentSearches = true;
             List<MediaItem> list = new List<MediaItem>();
-            for (int i = 0; i < recentSearches.Count; i++)
+            List<string> hits = MatchingSearches();
+            for (int i = 0; i < hits.Count; i++)
             {
                 MediaItem mi = new MediaItem();
                 mi.IsRecentSearch = true;
-                mi.Title = recentSearches[i];
+                mi.Title = hits[i];
                 mi.Subtitle = "Letzte Suche";
                 mi.Duration = "×";
                 list.Add(mi);
             }
             SetDrawerHeader(recentSearches.Count > 0 ? "Letzte Suchanfragen" : "Suche", false);
-            trackList.SetItems(list, "Gib oben einen Song oder Künstler ein...");
+            trackList.SetItems(list, txtSearch.Text.Trim() == "" ? "Gib oben einen Song oder Künstler ein..." : "Drücke Enter zum Suchen");
             trackList.SetPlaybackState(currentTrackUri, isPlaying);
         }
 
@@ -3347,15 +3415,14 @@ namespace SpotifyOverlay
             LayoutDrawerHeader();
         }
 
-        // Row above the list: [back] title ........ [clear | queue]
+        // Row above the list: [back] title ........ [clear]
         private void LayoutDrawerHeader()
         {
             bool clear = showingRecentSearches && recentSearches.Count > 0;
             btnBackPlaylists.Visible = backShown;
             btnClearHistory.Visible = clear;
-            btnQueue.Visible = !clear;
             int left = backShown ? 98 : 16;
-            lblDrawerInfo.Bounds = new Rectangle(S(left), S(97), S((clear ? W - 82 : W - 122) - left), S(18));
+            lblDrawerInfo.Bounds = new Rectangle(S(left), S(97), S((clear ? W - 82 : W - 16) - left), S(18));
         }
 
         private void TrackList_ItemActivated(object sender, TrackClickEventArgs e)
@@ -3413,8 +3480,11 @@ namespace SpotifyOverlay
             this.ResumeLayout(true);
             this.Invalidate();
 
+            btnExpand.Glyph = isExpanded ? "⌃" : "⌄";
             btnExpand.IsActive = isExpanded;
             btnExpand.Invalidate();
+            UpdateTabStyles();
+            if (isExpanded && activeTab == "queue") LoadQueueAsync(false); // not kept up to date while closed
 
             if (isExpanded && cachedPlaylists.Count == 0 && activeTab == "playlists")
             {
@@ -3426,6 +3496,17 @@ namespace SpotifyOverlay
                 this.Activate();
                 txtSearch.Focus();
             }
+        }
+
+        private void ToggleQueueView()
+        {
+            if (isExpanded && activeTab != "queue")
+            {
+                LoadQueueAsync(false);
+                return;
+            }
+            activeTab = "queue";
+            ToggleDrawer(); // loads the queue when it opens
         }
 
         private void SwitchTab(string tab)
@@ -4861,7 +4942,7 @@ namespace SpotifyOverlay
                         if (isExpanded)
                         {
                             trackList.SetPlaybackState(currentTrackUri, isPlaying);
-                            if (songChanged && activeTab == "queue") LoadQueueAsync(true);
+                            if (songChanged && isExpanded && activeTab == "queue") LoadQueueAsync(true);
                         }
                     });
 
@@ -5773,36 +5854,10 @@ namespace SpotifyOverlay
 
         private void BuildTray()
         {
+            // Menu of the button in the overlay: settings only, everything else has its own button
             mainMenu = NewMenu(false);
             ContextMenuStrip menu = mainMenu;
-            ToolStripItem show = menu.Items.Add("", null, delegate { ToggleVisibility(); });
-            menu.Items.Add("Suche & Playlists öffnen".Replace("&", "&&"), null, delegate
-            {
-                if (!this.Visible) this.Show();
-                if (!isExpanded) ToggleDrawer();
-            });
-            menu.Items.Add("-");
             menu.Items.Add("Aktuellen Song zu Playlist hinzufügen...", null, delegate { ShowAddToPlaylistMenu(currentTrackUri, lblTrack.Text); });
-            menu.Items.Add("Warteschlange anzeigen", null, delegate
-            {
-                if (!this.Visible) this.Show();
-                if (!isExpanded) ToggleDrawer();
-                LoadQueueAsync(false);
-            });
-            menu.Items.Add("Wiedergabegerät wählen...", null, delegate { ShowDeviceMenu(); });
-
-            ToolStripMenuItem sleep = AddSubMenu(menu, "Sleep-Timer");
-            int[] minutes = new int[] { 15, 30, 45, 60, 90 };
-            for (int i = 0; i < minutes.Length; i++)
-            {
-                int min = minutes[i];
-                sleep.DropDownItems.Add(min + " Minuten", null, delegate { SetSleepTimer(min, false); });
-            }
-            ToolStripMenuItem sleepEnd = new ToolStripMenuItem("Am Ende des Songs", null, delegate { SetSleepTimer(0, true); });
-            ToolStripMenuItem sleepOff = new ToolStripMenuItem("Aus", null, delegate { SetSleepTimer(0, false); });
-            sleep.DropDownItems.Add(sleepEnd);
-            sleep.DropDownItems.Add(sleepOff);
-
             menu.Items.Add("-");
             ToolStripMenuItem size = AddSubMenu(menu, "Grösse");
             string[] sizeNames = new string[] { "Klein", "Normal", "Gross" };
@@ -5830,36 +5885,55 @@ namespace SpotifyOverlay
             menu.Items.Add(loudness);
             menu.Items.Add("-");
             menu.Items.Add("Bei Spotify anmelden / Konto wechseln", null, delegate { SwitchAccountAndLogin(); });
-            menu.Items.Add("Audio-Engine neu starten", null, delegate { RestartHiddenBackend(); });
-            menu.Items.Add("Debug-Log öffnen", null, delegate { OpenDebugLog(); });
             menu.Items.Add("Nach Updates suchen (v" + AppVersion + ")", null, delegate { CheckForUpdatesAsync(true); });
             menu.Items.Add("-");
-            menu.Items.Add("Play / Pause", null, delegate { TogglePlay(); });
-            menu.Items.Add("Nächster Song", null, delegate { ApiControlAsync("POST", "https://api.spotify.com/v1/me/player/next", VK_MEDIA_NEXT_TRACK); });
-            menu.Items.Add("-");
-            menu.Items.Add("Beenden", null, delegate
+            EventHandler exit = delegate
             {
                 allowExit = true;
                 trayIcon.Visible = false;
                 Application.Exit();
-            });
-
+            };
+            menu.Items.Add("Beenden", null, exit);
             menu.Opening += delegate
+            {
+                for (int i = 0; i < UiSizes.Length; i++) ((ToolStripMenuItem)size.DropDownItems[i]).Checked = UiSizes[i] == GdiHelpers.UiScale;
+                autostart.Checked = IsAutostartOn();
+                loudness.Checked = IsNormalizationOn();
+            };
+
+            // Menu of the symbol next to the clock
+            ContextMenuStrip tray = NewMenu(false);
+            ToolStripItem show = tray.Items.Add("", null, delegate { ToggleVisibility(); });
+            ToolStripMenuItem sleep = AddSubMenu(tray, "Sleep-Timer");
+            int[] minutes = new int[] { 15, 30, 45, 60, 90 };
+            for (int i = 0; i < minutes.Length; i++)
+            {
+                int min = minutes[i];
+                sleep.DropDownItems.Add(min + " Minuten", null, delegate { SetSleepTimer(min, false); });
+            }
+            ToolStripMenuItem sleepEnd = new ToolStripMenuItem("Am Ende des Songs", null, delegate { SetSleepTimer(0, true); });
+            ToolStripMenuItem sleepOff = new ToolStripMenuItem("Aus", null, delegate { SetSleepTimer(0, false); });
+            sleep.DropDownItems.Add(sleepEnd);
+            sleep.DropDownItems.Add(sleepOff);
+
+            tray.Items.Add("-");
+            tray.Items.Add("Audio-Engine neu starten", null, delegate { RestartHiddenBackend(); });
+            tray.Items.Add("Debug-Log öffnen", null, delegate { OpenDebugLog(); });
+            tray.Items.Add("-");
+            tray.Items.Add("Beenden", null, exit);
+            tray.Opening += delegate
             {
                 show.Text = "Overlay zeigen / verstecken" + (hotkeys[0] != 0 ? " (" + HotkeyText(0) + ")" : "");
                 bool timed = sleepAtUtc != DateTime.MaxValue;
                 sleep.Text = timed ? "Sleep-Timer (noch " + Math.Max(1, (int)Math.Ceiling((sleepAtUtc - DateTime.UtcNow).TotalMinutes)) + " Min.)" : "Sleep-Timer";
                 sleepEnd.Checked = sleepEndOfTrack;
                 sleepOff.Checked = !timed && !sleepEndOfTrack;
-                for (int i = 0; i < UiSizes.Length; i++) ((ToolStripMenuItem)size.DropDownItems[i]).Checked = UiSizes[i] == GdiHelpers.UiScale;
-                autostart.Checked = IsAutostartOn();
-                loudness.Checked = IsNormalizationOn();
             };
 
             trayIcon = new NotifyIcon();
             trayIcon.Text = "Spotify Lite";
             trayIcon.Icon = this.Icon != null ? this.Icon : SystemIcons.Application;
-            trayIcon.ContextMenuStrip = menu;
+            trayIcon.ContextMenuStrip = tray;
             trayIcon.Visible = true;
             trayIcon.DoubleClick += delegate { ToggleVisibility(); };
         }

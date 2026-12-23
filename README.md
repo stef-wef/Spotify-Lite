@@ -2,7 +2,7 @@
 
 > **Direkt herunterladen, entpacken, installieren — fertig!**
 >
-> ### 👉 [Spotify_Lite.zip herunterladen (v1.4.0)](https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip)
+> ### 👉 [Spotify_Lite.zip herunterladen (v1.5.0)](https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip)
 
 Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB beim offiziellen Desktop-Client). Läuft komplett ohne Browser/GPU-Last mit unsichtbarer Audio-Engine im Hintergrund.
 
@@ -22,16 +22,17 @@ Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB be
 
 - **Ultra-sparsam:** ~35 MB Private RAM (`SpotifyOverlay.exe`) + ~15 MB (`spotify_player.exe`), 0 % GPU-Last
 - **Zuverlässige Audio-Ausgabe (v1.2.0):** Wählt automatisch deinen PC (`Spotify Lite`) als aktives Gerät, hebt versehentliche Stummschaltung auf und erneuert Spotify-Tokens automatisch
-- **Dynamische Album-Farben:** Beim Songwechsel blenden Cover und Farben weich über, dazu läuft eine Lichtwelle durchs Overlay. Passt Akzentfarbe, Glow, Rand, Buttons und Slider automatisch ans aktuelle Cover an *(im Tray abschaltbar)*
+- **Dynamische Album-Farben:** Beim Songwechsel blenden Cover und Farben weich über, dazu läuft eine Lichtwelle durchs Overlay. Passt Akzentfarbe, Glow, Rand, Buttons und Slider automatisch ans aktuelle Cover an *(im Menü `⋯` abschaltbar)*
 - **Playlists, Lieblingssongs, Zuletzt & Suche:** Lange Listen werden vollständig geladen (bis 2000 Titel), mit echten abgerundeten Cover-Thumbnails + gespeicherten **Letzten Suchanfragen**
-- **Herz & Playlists:** Laufenden Song mit dem Herz speichern, jeden Song per Rechtsklick zu einer eigenen Playlist hinzufügen
-- **Warteschlange:** Sehen, was als Nächstes läuft, direkt dorthin springen und Songs per Rechtsklick als Nächstes einreihen
+- **Herz & Playlists:** Laufenden Song mit dem Herz speichern oder mit dem Plus direkt in eine eigene Playlist legen, jeden anderen Song per Rechtsklick
+- **Suchverlauf:** Ein Klick ins Suchfeld zeigt die letzten Suchen, beim Tippen werden sie gefiltert
+- **Warteschlange:** Mit dem Listen-Symbol oben sehen, was als Nächstes läuft, direkt dorthin springen und Songs per Rechtsklick als Nächstes einreihen
 - **Repeat, Gerätewahl & Sleep-Timer:** Alles oder einen Song wiederholen, auf PC oder Handy abspielen, nach 15 bis 90 Minuten oder am Songende stoppen
 - **Anpassbar:** Drei Grössen, eigene Tastenkürzel, Start mit Windows, Lautstärke der Songs angleichen oder Ton unverändert lassen
 - **Höchste Qualität der Engine:** 320 kbit/s *(Lossless ist mit Drittanbieter-Engines nicht möglich)*
 - **Flackerfreie Custom-UI:** Doppelt gepufferte Track-Liste, eigene dünne dunkle Scrollbar, flüssiger Seek-Balken, Shuffle & **`∞ Autoplay`**
 - **Unsichtbare Audio-Engine:** Kein offenes Terminal-Fenster nötig; per-App WASAPI-Lautstärkeregler (verändert nur Spotify, nicht Spiel oder Discord)
-- **GitHub Auto-Updater:** Prüft jedes Paket per SHA-256-Prüfsumme und startet die App danach in jedem Fall wieder. Sucht beim Start automatisch (und jederzeit im Tray-Menü) auf neue Versionen — Login, Playlists und Suchverlauf bleiben erhalten
+- **GitHub Auto-Updater:** Prüft jedes Paket per SHA-256-Prüfsumme und startet die App danach in jedem Fall wieder. Sucht beim Start automatisch (und jederzeit im Menü `⋯`) auf neue Versionen — Login, Playlists und Suchverlauf bleiben erhalten
 - **Eingebautes Debugging (v1.2.0):** Rechtsklick auf das Tray-Symbol → **`Debug-Log öffnen`** zeigt direkt Status, API-Meldungen und die letzten Zeilen der Audio-Engine
 
 ---
@@ -40,17 +41,12 @@ Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB be
 
 - **`Alt + M`**: Overlay jederzeit ein-/ausblenden *(änderbar, weitere Kürzel für Play, Skip, Lautstärke und Herz im Menü unter `Tastenkürzel...`)*
 - **Rechtsklick auf einen Song**: Als Nächstes abspielen, zu Playlist oder Lieblingssongs hinzufügen
-- **`⋯` im Overlay**: öffnet dasselbe Menü wie das Tray-Symbol
+- **`⋯` im Overlay**: Einstellungen wie Grösse, Tastenkürzel, Start mit Windows, Album-Farben, Lautstärke, Konto und Updates
 - **Rechtsklick auf das Tray-Symbol** *(unten rechts bei der Uhr)*:
   - Overlay zeigen / verstecken (`Alt+M`)
-  - Suche & Playlists öffnen
-  - Aktuellen Song zu Playlist hinzufügen, Warteschlange, Wiedergabegerät, Sleep-Timer
-  - Grösse, Tastenkürzel, Mit Windows starten
-  - Bei Spotify anmelden / Konto wechseln
+  - Sleep-Timer
   - Audio-Engine neu starten
   - **Debug-Log öffnen**
-  - Nach Updates suchen
-  - Dynamische Album-Farben an/aus
   - Beenden
 - **An Taskleiste anheften:** Rechtsklick auf das `Spotify Lite` Icon auf dem Desktop oder im Startmenü → *An Taskleiste anheften*
 
