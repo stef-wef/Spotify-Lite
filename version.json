@@ -1,5 +1,5 @@
-﻿{
-  "version": "1.1.0",
+{
+  "version": "1.1.1",
   "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite_fuer_Freunde.zip",
-  "notes": "Integrierter GitHub Auto-Updater beim Start + automatischer Browser-Login"
+  "notes": "Installer funktioniert jetzt auch mit GitHub 'Download ZIP' + Auto-Kompilier-Fallback"
 }

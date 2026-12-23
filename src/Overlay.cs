@@ -1823,8 +1823,8 @@ namespace SpotifyOverlay
         private bool startedBackendMyself = false;
         private bool loginInProgress = false;
         private bool updateInProgress = false;
-        private const string AppVersion = "1.1.0";
-        private const string UpdateManifestUrl = "https://raw.githubusercontent.com/stef-wef/Spotify-Lite/main/version.json";
+        private const string AppVersion = "1.1.1";
+        private const string UpdateManifestUrl = "https://github.com/stef-wef/Spotify-Lite/raw/main/version.json";
         private const string TokenFileName = "d420a117a32841c2b3474932e49fb54b_token.json";
 
         private bool IsPortableConfigMode()
