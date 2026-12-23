@@ -2021,6 +2021,7 @@ namespace SpotifyOverlay
         // --- Dimensions ---
         private const int W = 458;
         private const int H_COMPACT = 104;
+        private const int SEARCH_ROW = 46; // height the search field takes up in the drawer
         private const int H_EXPANDED = 548;
 
         // --- Shared Cached Fonts (zero GDI leaks) ---
@@ -2173,7 +2174,7 @@ namespace SpotifyOverlay
         private string lastReportedBackendError = "";
         private readonly string debugLogPath;
         private const int MaxDebugLogBytes = 131072;
-        private const string AppVersion = "1.6.0";
+        private const string AppVersion = "1.6.1";
         private const string UpdateUrlPrefix = "https://github.com/stef-wef/Spotify-Lite/";
         private const string UpdateManifestUrl = "https://github.com/stef-wef/Spotify-Lite/raw/main/version.json";
         private const string TokenFileName = "d420a117a32841c2b3474932e49fb54b_token.json";
@@ -2561,6 +2562,16 @@ namespace SpotifyOverlay
                 cp.ExStyle |= 0x00000080; // WS_EX_TOOLWINDOW
                 return cp;
             }
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == Keys.Escape && isExpanded)
+            {
+                ToggleDrawer();
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
         }
 
         protected override void WndProc(ref Message m)
@@ -3114,7 +3125,8 @@ namespace SpotifyOverlay
 
             // Anti-aliased rounded search pill container
             searchWrap = new RoundedSearchBox();
-            searchWrap.Location = new Point(14, 12);
+            searchWrap.Location = new Point(14, 50);
+            searchWrap.Visible = false; // shown on the search tab only, see LayoutDrawer
             searchWrap.Size = new Size(W - 28, 36);
 
             txtSearch = new TextBox();
@@ -3153,11 +3165,6 @@ namespace SpotifyOverlay
                 {
                     e.SuppressKeyPress = true;
                     RunSearchAsync(txtSearch.Text.Trim());
-                }
-                else if (e.KeyCode == Keys.Escape)
-                {
-                    e.SuppressKeyPress = true;
-                    ToggleDrawer();
                 }
             };
 
@@ -3208,16 +3215,16 @@ namespace SpotifyOverlay
             lblSearchPlaceholder.BringToFront();
 
             // Balanced Pill Tabs (14 .. 444 aligned with searchWrap & trackList)
-            tabPlaylists = MakeTab("Playlists", 14, 58, 96, true);
+            tabPlaylists = MakeTab("Playlists", 14, 12, 96, true);
             tabPlaylists.Click += delegate { SwitchTab("playlists"); };
 
-            tabLiked = MakeTab("Lieblingssongs", 118, 58, 128, false);
+            tabLiked = MakeTab("Lieblingssongs", 118, 12, 128, false);
             tabLiked.Click += delegate { SwitchTab("liked"); };
 
-            tabRecent = MakeTab("Zuletzt", 254, 58, 94, false);
+            tabRecent = MakeTab("Zuletzt", 254, 12, 94, false);
             tabRecent.Click += delegate { SwitchTab("recent"); };
 
-            tabSearch = MakeTab("Suche", 356, 58, 88, false);
+            tabSearch = MakeTab("Suche", 356, 12, 88, false);
             tabSearch.Click += delegate { SwitchTab("search"); };
 
             // Back button + sub-header
@@ -3396,6 +3403,23 @@ namespace SpotifyOverlay
             tabSearch.IsActive = (activeTab == "search"); tabSearch.Invalidate();
             btnQueue.IsActive = (isExpanded && activeTab == "queue"); btnQueue.Invalidate();
             btnAdd.IsActive = (isExpanded && activeTab == "pick"); btnAdd.Invalidate();
+            LayoutDrawer();
+        }
+
+        // Without the search field everything below the tabs moves up and the list gets the space
+        private void LayoutDrawer()
+        {
+            bool search = activeTab == "search";
+            if (searchWrap.Visible != search) searchWrap.Visible = search;
+            int up = search ? 0 : S(SEARCH_ROW);
+            foreach (Control c in new Control[] { btnBackPlaylists, btnClearHistory, trackList })
+            {
+                int top = S(baseBounds[c].Y) - up;
+                if (c.Top != top) c.Top = top;
+            }
+            int height = S(baseBounds[trackList].Height) + up;
+            if (trackList.Height != height) trackList.Height = height;
+            LayoutDrawerHeader();
         }
 
         private void ApplyAccentColor(Color accent)
@@ -3644,7 +3668,7 @@ namespace SpotifyOverlay
             btnBackPlaylists.Visible = backShown;
             btnClearHistory.Visible = clear;
             int left = backShown ? 98 : 16;
-            lblDrawerInfo.Bounds = new Rectangle(S(left), S(97), S((clear ? W - 82 : W - 16) - left), S(18));
+            lblDrawerInfo.Bounds = new Rectangle(S(left), S(97) - (activeTab == "search" ? 0 : S(SEARCH_ROW)), S((clear ? W - 82 : W - 16) - left), S(18));
         }
 
         private void TrackList_ItemActivated(object sender, TrackClickEventArgs e)
@@ -3725,7 +3749,7 @@ namespace SpotifyOverlay
             {
                 trackList.SetPlaybackState(currentTrackUri, isPlaying);
                 this.Activate();
-                txtSearch.Focus();
+                if (activeTab == "search") txtSearch.Focus();
             }
         }
 
@@ -3775,6 +3799,7 @@ namespace SpotifyOverlay
                 {
                     ShowRecentSearches();
                 }
+                txtSearch.Focus();
             }
         }
 
@@ -6048,7 +6073,7 @@ namespace SpotifyOverlay
                 kv.Key.Bounds = new Rectangle(S(r.X), S(r.Y), S(r.Width), S(r.Height));
             }
             trackList.ApplyScale();
-            LayoutDrawerHeader();
+            LayoutDrawer();
             this.Size = new Size(S(W), S(isExpanded ? H_EXPANDED : H_COMPACT));
             this.ResumeLayout(true);
             for (int i = 0; i < old.Length; i++) old[i].Dispose();
