@@ -1,6 +1,6 @@
 {
-  "version": "1.6.1",
-  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip?v=1.6.1",
-  "sha256": "ab5cc320182ecc5d4b64af97213e27043f3da0939c829e937e0ee1f23181abba",
-  "notes": "Aufgeräumt: Das Suchfeld erscheint nur noch im Tab Suche, die Listen haben dafür mehr Platz."
+  "version": "1.6.2",
+  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip?v=1.6.2",
+  "sha256": "7dd0b9e477165a95641216847c52b2b156b26db298fcecd2163f677a0d3e76e8",
+  "notes": "Schöneres Ausklappen und Zuklappen: Das Widget fährt weich auf und zu, die Zeilen gleiten nacheinander herein und der Pfeil dreht sich."
 }
