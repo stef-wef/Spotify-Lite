@@ -2255,7 +2255,7 @@ namespace SpotifyOverlay
         private string lastReportedBackendError = "";
         private readonly string debugLogPath;
         private const int MaxDebugLogBytes = 131072;
-        private const string AppVersion = "1.6.3";
+        private const string AppVersion = "1.6.4";
         private const string UpdateUrlPrefix = "https://github.com/stef-wef/Spotify-Lite/";
         private const string UpdateManifestUrl = "https://github.com/stef-wef/Spotify-Lite/raw/main/version.json";
         private const string TokenFileName = "d420a117a32841c2b3474932e49fb54b_token.json";
@@ -4576,6 +4576,7 @@ namespace SpotifyOverlay
                     string product = SafeStr(root, "product");
                     string country = SafeStr(root, "country");
                     userId = SafeStr(root, "id");
+                    accountProduct = product;
                     DebugLog("Account check: product=" + product + " | country=" + country);
 
                     if (!string.IsNullOrEmpty(product) && !string.Equals(product, "premium", StringComparison.OrdinalIgnoreCase))
@@ -4601,6 +4602,51 @@ namespace SpotifyOverlay
                     DebugLog("Account tier check failed: " + ex.Message);
                 }
             });
+        }
+
+        private volatile string accountProduct = "";
+
+        // Names the reason found in the engine log instead of listing every possible one
+        private static string ExplainSkipping(string[] log, string product, out string footer)
+        {
+            bool refused = false, timeout = false, isExplicit = false;
+            for (int i = 0; i < log.Length; i++)
+            {
+                refused |= log[i].IndexOf("error audio key", StringComparison.OrdinalIgnoreCase) >= 0;
+                timeout |= log[i].IndexOf("key response timeout", StringComparison.OrdinalIgnoreCase) >= 0;
+                isExplicit |= log[i].IndexOf("which client setting forbids", StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+            if (refused)
+            {
+                footer = "Spotify gibt Songs für dieses Konto nicht frei";
+                bool premium = string.Equals(product, "premium", StringComparison.OrdinalIgnoreCase);
+                return "Spotify gibt die Songs für dieses Konto nicht zum Abspielen frei (Audio-Key abgelehnt). Darum werden sie ohne Ton übersprungen.\n\n"
+                    + "Tarif dieses Kontos: " + (product == "" ? "unbekannt" : product) + "\n\n"
+                    + (premium
+                        ? "Das ist vor allem von neueren Spotify-Konten bekannt, auch mit Premium. Spotify Lite kann diese Sperre nicht aufheben, und eine Neuinstallation ändert daran nichts.\n\n"
+                            + "Zum Prüfen:\n1. Im Tray-Menü \"Audio-Engine neu starten\" und einen anderen Song versuchen.\n"
+                            + "2. Klappt es an diesem PC mit einem anderen Premium-Konto, liegt es am Konto.\n"
+                            + "3. In der offiziellen Spotify-App prüfen, ob der Song dort läuft."
+                        : "Zum Abspielen braucht das Konto Spotify Premium.");
+            }
+            if (timeout)
+            {
+                footer = "Keine Antwort von Spotify — Verbindung prüfen";
+                return "Spotify hat nicht rechtzeitig geantwortet, darum werden Songs ohne Ton übersprungen. Meist blockiert etwas im Netzwerk die Verbindung.\n\n"
+                    + "Zum Prüfen:\n1. VPN, Tailscale mit Exit Node, AdGuard oder Pi-hole kurz ausschalten.\n"
+                    + "2. Firewall: spotify_player.exe erlauben.\n3. Danach im Tray-Menü \"Audio-Engine neu starten\".";
+            }
+            if (isExplicit)
+            {
+                footer = "Konto-Filter überspringt explizite Songs";
+                return "Songs mit dem Hinweis \"Explicit\" sind in diesem Spotify-Konto gesperrt und werden darum übersprungen.\n\n"
+                    + "Lösung: In der offiziellen Spotify-App unter Einstellungen die Wiedergabe expliziter Inhalte erlauben. Bei einem Family-Konto kann das der Inhaber festlegen.";
+            }
+            footer = "Audio-Fehler erkannt — Tray -> Debug-Log";
+            return "Songs lassen sich nicht laden und werden darum ohne Ton übersprungen.\n\n"
+                + "Zum Prüfen:\n1. Internetverbindung, VPN und Werbeblocker (*.spotify.com zulassen).\n"
+                + "2. Im Tray-Menü \"Audio-Engine neu starten\" und einen anderen Song versuchen.\n"
+                + "3. Bleibt es so, im Tray-Menü \"Debug-Log öffnen\", dort steht der genaue Grund.";
         }
 
         private void CheckBackendLogForAudioErrors(bool triggeredByRapidSkip)
@@ -4649,10 +4695,13 @@ namespace SpotifyOverlay
                     lastReportedBackendError = detected;
                     DebugLog("AUDIO DIAGNOSTIC DETECTED (rapidSkip=" + triggeredByRapidSkip + "): " + detected);
                 }
+                string footer;
+                string keyHint = ExplainSkipping(tail, accountProduct, out footer);
+                if (!string.IsNullOrEmpty(foundAudioErr)) footer = "Audio-Fehler erkannt — Tray -> Debug-Log";
 
                 SafeUi(delegate
                 {
-                    lblFooterStatus.Text = "Audio-Fehler erkannt — Tray -> Debug-Log";
+                    lblFooterStatus.Text = footer;
                     if (!audioErrorDialogShown)
                     {
                         audioErrorDialogShown = true;
@@ -4666,12 +4715,7 @@ namespace SpotifyOverlay
                         }
                         else
                         {
-                            hint = "Spotify Lite erkennt schnelles Überspringen ohne Ton (Audio-Key / Dekodierfehler).\n\n"
-                                + "Häufigste Ursachen & Lösungen:\n"
-                                + "1. Falls in der offiziellen Spotify-App 'Lossless' aktiviert ist -> auf 'Sehr hoch' umstellen.\n"
-                                + "2. Prüfen, ob das angemeldete Konto Spotify Premium hat.\n"
-                                + "3. Falls AdGuard / Pi-hole / VPN aktiv ist -> *.spotify.com zulassen.\n"
-                                + "4. Im Tray-Menü 'Audio-Engine neu starten' oder 'Debug-Log öffnen' für Details.";
+                            hint = keyHint;
                         }
                         MessageBox.Show(hint, "Spotify Lite - Audio-Diagnose", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     }
