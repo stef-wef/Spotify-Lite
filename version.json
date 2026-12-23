@@ -1,6 +1,6 @@
 {
-  "version": "1.6.4",
-  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip?v=1.6.4",
-  "sha256": "cd5fd06fadd1b4b4fb0f563479f556b12166daa540d82b61c76dea0f1afc2406",
-  "notes": "Wenn Songs ohne Ton übersprungen werden, nennt die Meldung jetzt den genauen Grund. Neu seit 1.6.3: Farbwelle läuft beim Zurückspringen in die Gegenrichtung, Songwechsel werden schneller angezeigt."
+  "version": "1.6.5",
+  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip?v=1.6.5",
+  "sha256": "2e3ecaa0ab0c039ea65f371eb83b351b20d1007cafc859100548d894680aca53",
+  "notes": "Die Liste öffnet nach oben, wenn das Widget unten am Bildschirm ist. Farbwelle läuft beim Zurückspringen in die Gegenrichtung, Songwechsel werden schneller angezeigt, Fehlermeldungen nennen den genauen Grund."
 }
