@@ -2289,7 +2289,7 @@ namespace SpotifyOverlay
         private string lastReportedBackendError = "";
         private readonly string debugLogPath;
         private const int MaxDebugLogBytes = 131072;
-        private const string AppVersion = "1.6.5";
+        private const string AppVersion = "1.6.6";
         private const string UpdateUrlPrefix = "https://github.com/stef-wef/Spotify-Lite/";
         private const string UpdateManifestUrl = "https://github.com/stef-wef/Spotify-Lite/raw/main/version.json";
         private const string TokenFileName = "d420a117a32841c2b3474932e49fb54b_token.json";
@@ -2382,51 +2382,59 @@ namespace SpotifyOverlay
             return result.ToArray();
         }
 
+        // Meant to be sent to somebody for help: no account names in it
+        private string DiagnosticSnapshot()
+        {
+            StringBuilder snap = new StringBuilder();
+            snap.AppendLine("=== DIAGNOSTIK-SNAPSHOT (v" + AppVersion + ") ===");
+            snap.AppendLine("BaseDir: " + AppDomain.CurrentDomain.BaseDirectory);
+            snap.AppendLine("PortableMode: " + IsPortableConfigMode());
+            snap.AppendLine("CacheDir: " + GetActiveCacheDir());
+            snap.AppendLine("SpotifyPlayerExe: " + ResolveSpotifyPlayerExe() + " (Exists=" + File.Exists(ResolveSpotifyPlayerExe()) + ")");
+            snap.AppendLine("SpotifyPlayerRunning: " + IsSpotifyPlayerRunning());
+            snap.AppendLine("HasWebToken: " + HasWebApiTokenInActiveCache() + " | HasStreamingCreds: " + HasStreamingCredentials());
+            snap.AppendLine("CachedSpotifyLiteDeviceId: " + (string.IsNullOrEmpty(cachedSpotifyLiteDeviceId) ? "(keins)" : cachedSpotifyLiteDeviceId) + " | ActiveDevice: " + (string.IsNullOrEmpty(activeDeviceName) ? "(unbekannt)" : activeDeviceName));
+            snap.AppendLine("WASAPI Volume: " + AudioMixerHelper.GetAppVolume("spotify_player").ToString("0.00") + " | Muted: " + AudioMixerHelper.IsAppMuted("spotify_player"));
+
+            string spLog = GetLatestBackendLogPath();
+            if (!string.IsNullOrEmpty(spLog))
+            {
+                snap.AppendLine("--- Letzte 80 Zeilen aus " + Path.GetFileName(spLog) + " ---");
+                string[] tail = ReadTailLinesShared(spLog, 80);
+                for (int i = 0; i < tail.Length; i++)
+                {
+                    string l = tail[i];
+                    if (l.IndexOf("Bearer ", StringComparison.OrdinalIgnoreCase) >= 0) l = "[redacted bearer line]";
+                    snap.AppendLine("  " + l);
+                }
+            }
+            else
+            {
+                snap.AppendLine("--- Kein spotify-player-*.log im Cache gefunden ---");
+            }
+
+            string btPath = !string.IsNullOrEmpty(spLog) ? Path.ChangeExtension(spLog, ".backtrace") : null;
+            if (!string.IsNullOrEmpty(btPath) && File.Exists(btPath))
+            {
+                FileInfo btFi = new FileInfo(btPath);
+                if (btFi.Length > 0)
+                {
+                    snap.AppendLine("--- Backtrace (" + Path.GetFileName(btPath) + ") ---");
+                    string[] btTail = ReadTailLinesShared(btPath, 20);
+                    for (int i = 0; i < btTail.Length; i++) snap.AppendLine("  " + btTail[i]);
+                }
+            }
+            snap.AppendLine("=== ENDE SNAPSHOT ===");
+            string text = System.Text.RegularExpressions.Regex.Replace(snap.ToString(), "(?i)(authenticated as )\\S+", "$1(Konto)");
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            return home == "" ? text : text.Replace(home, "%USERPROFILE%");
+        }
+
         private void OpenDebugLog()
         {
             try
             {
-                StringBuilder snap = new StringBuilder();
-                snap.AppendLine("=== DIAGNOSTIK-SNAPSHOT (v" + AppVersion + ") ===");
-                snap.AppendLine("BaseDir: " + AppDomain.CurrentDomain.BaseDirectory);
-                snap.AppendLine("PortableMode: " + IsPortableConfigMode());
-                snap.AppendLine("CacheDir: " + GetActiveCacheDir());
-                snap.AppendLine("SpotifyPlayerExe: " + ResolveSpotifyPlayerExe() + " (Exists=" + File.Exists(ResolveSpotifyPlayerExe()) + ")");
-                snap.AppendLine("SpotifyPlayerRunning: " + IsSpotifyPlayerRunning());
-                snap.AppendLine("HasWebToken: " + HasWebApiTokenInActiveCache() + " | HasStreamingCreds: " + HasStreamingCredentials());
-                snap.AppendLine("CachedSpotifyLiteDeviceId: " + (string.IsNullOrEmpty(cachedSpotifyLiteDeviceId) ? "(keins)" : cachedSpotifyLiteDeviceId) + " | ActiveDevice: " + (string.IsNullOrEmpty(activeDeviceName) ? "(unbekannt)" : activeDeviceName));
-                snap.AppendLine("WASAPI Volume: " + AudioMixerHelper.GetAppVolume("spotify_player").ToString("0.00") + " | Muted: " + AudioMixerHelper.IsAppMuted("spotify_player"));
-
-                string spLog = GetLatestBackendLogPath();
-                if (!string.IsNullOrEmpty(spLog))
-                {
-                    snap.AppendLine("--- Letzte 30 Zeilen aus " + Path.GetFileName(spLog) + " ---");
-                    string[] tail = ReadTailLinesShared(spLog, 30);
-                    for (int i = 0; i < tail.Length; i++)
-                    {
-                        string l = tail[i];
-                        if (l.IndexOf("Bearer ", StringComparison.OrdinalIgnoreCase) >= 0) l = "[redacted bearer line]";
-                        snap.AppendLine("  " + l);
-                    }
-                }
-                else
-                {
-                    snap.AppendLine("--- Kein spotify-player-*.log im Cache gefunden ---");
-                }
-
-                string btPath = !string.IsNullOrEmpty(spLog) ? Path.ChangeExtension(spLog, ".backtrace") : null;
-                if (!string.IsNullOrEmpty(btPath) && File.Exists(btPath))
-                {
-                    FileInfo btFi = new FileInfo(btPath);
-                    if (btFi.Length > 0)
-                    {
-                        snap.AppendLine("--- Backtrace (" + Path.GetFileName(btPath) + ") ---");
-                        string[] btTail = ReadTailLinesShared(btPath, 20);
-                        for (int i = 0; i < btTail.Length; i++) snap.AppendLine("  " + btTail[i]);
-                    }
-                }
-                snap.AppendLine("=== ENDE SNAPSHOT ===");
-                DebugLog(snap.ToString());
+                DebugLog(DiagnosticSnapshot());
 
                 if (!File.Exists(debugLogPath))
                 {
@@ -4703,7 +4711,7 @@ namespace SpotifyOverlay
                     + "Tarif dieses Kontos: " + (product == "" ? "unbekannt" : product) + "\n\n"
                     + (premium
                         ? "Das kommt vereinzelt auch mit Premium vor. Spotify Lite kann diese Sperre nicht aufheben.\n\n"
-                            + "Zum Prüfen:\n1. Im Tray-Menü \"Audio-Engine neu starten\" und einen anderen Song versuchen.\n"
+                            + "Zum Prüfen:\n1. Unten in der Liste auf \"Engine\" klicken und einen anderen Song versuchen.\n"
                             + "2. Klappt es an diesem PC mit einem anderen Premium-Konto, liegt es am Konto.\n"
                             + "3. In der offiziellen Spotify-App prüfen, ob der Song dort läuft."
                         : "Zum Abspielen braucht das Konto Spotify Premium.");
@@ -4713,7 +4721,7 @@ namespace SpotifyOverlay
                 footer = "Keine Antwort von Spotify — Verbindung prüfen";
                 return "Spotify hat nicht rechtzeitig geantwortet, darum werden Songs ohne Ton übersprungen. Meist blockiert etwas im Netzwerk die Verbindung.\n\n"
                     + "Zum Prüfen:\n1. VPN, Tailscale mit Exit Node, AdGuard oder Pi-hole kurz ausschalten.\n"
-                    + "2. Firewall: spotify_player.exe erlauben.\n3. Danach im Tray-Menü \"Audio-Engine neu starten\".";
+                    + "2. Firewall: spotify_player.exe erlauben.\n3. Danach unten in der Liste auf \"Engine\" klicken.";
             }
             if (isExplicit)
             {
@@ -4721,11 +4729,11 @@ namespace SpotifyOverlay
                 return "Songs mit dem Hinweis \"Explicit\" sind in diesem Spotify-Konto gesperrt und werden darum übersprungen.\n\n"
                     + "Lösung: In der offiziellen Spotify-App unter Einstellungen die Wiedergabe expliziter Inhalte erlauben. Bei einem Family-Konto kann das der Inhaber festlegen.";
             }
-            footer = "Audio-Fehler erkannt — Tray -> Debug-Log";
+            footer = "Audio-Fehler, Grund im Debug-Log";
             return "Songs lassen sich nicht laden und werden darum ohne Ton übersprungen.\n\n"
                 + "Zum Prüfen:\n1. Internetverbindung, VPN und Werbeblocker (*.spotify.com zulassen).\n"
-                + "2. Im Tray-Menü \"Audio-Engine neu starten\" und einen anderen Song versuchen.\n"
-                + "3. Bleibt es so, im Tray-Menü \"Debug-Log öffnen\", dort steht der genaue Grund.";
+                + "2. Unten in der Liste auf \"Engine\" klicken und einen anderen Song versuchen.\n"
+                + "3. Bleibt es so, steht der genaue Grund im Debug-Log.";
         }
 
         private void CheckBackendLogForAudioErrors(bool triggeredByRapidSkip)
@@ -4776,7 +4784,7 @@ namespace SpotifyOverlay
                 }
                 string footer;
                 string keyHint = ExplainSkipping(tail, accountProduct, out footer);
-                if (!string.IsNullOrEmpty(foundAudioErr)) footer = "Audio-Fehler erkannt — Tray -> Debug-Log";
+                if (!string.IsNullOrEmpty(foundAudioErr)) footer = "Audio-Fehler, Grund im Debug-Log";
 
                 SafeUi(delegate
                 {
@@ -4790,13 +4798,14 @@ namespace SpotifyOverlay
                             hint = "Windows-Audiogerät konnte nicht initialisiert werden.\n\n"
                                 + "Lösung:\n"
                                 + "1. Windows Sound-Einstellungen -> Ausgabegerät -> Erweitert auf 16-Bit / 44100 Hz oder 48000 Hz stellen.\n"
-                                + "2. Danach im Tray-Menü 'Audio-Engine neu starten' klicken.";
+                                + "2. Danach unten in der Liste auf \"Engine\" klicken.";
                         }
                         else
                         {
                             hint = keyHint;
                         }
-                        MessageBox.Show(hint, "Spotify Lite - Audio-Diagnose", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        hint += "\n\nDebug-Log jetzt öffnen? (später jederzeit über die drei Punkte)";
+                        if (MessageBox.Show(hint, "Spotify Lite - Audio-Diagnose", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes) OpenDebugLog();
                     }
                 });
             }
@@ -6776,6 +6785,7 @@ namespace SpotifyOverlay
             menu.Items.Add("-");
             menu.Items.Add("Bei Spotify anmelden / Konto wechseln", null, delegate { SwitchAccountAndLogin(); });
             menu.Items.Add("Nach Updates suchen (v" + AppVersion + ")", null, delegate { CheckForUpdatesAsync(true); });
+            menu.Items.Add("Debug-Log öffnen", null, delegate { OpenDebugLog(); });
             menu.Items.Add("-");
             EventHandler exit = delegate
             {
