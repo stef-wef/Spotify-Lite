@@ -525,6 +525,7 @@ namespace SpotifyOverlay
         public bool IsCircle = false;
         public bool IsPrimary = false;
         public float Alpha = 1f; // fades the whole button (vector glyphs only)
+        public float Turn = -1f; // 0..1: on the way from normal (arrow down) to active (arrow up); -1 = not used
         public int CornerRadius = 8;
         public Font GlyphFont;
 
@@ -578,6 +579,7 @@ namespace SpotifyOverlay
                 fill = HoverBack;
             }
 
+            if (Turn >= 0f) fill = GdiHelpers.Mix(hovering ? HoverBack : BaseBack, hovering ? ActiveHoverBack : ActiveBack, Turn);
             fill = GdiHelpers.Fade(fill, Alpha);
             if (fill.A > 0)
             {
@@ -600,13 +602,14 @@ namespace SpotifyOverlay
             Color fg = (IsPrimary || IsActive)
                 ? ForeActive
                 : ((hovering && ForeHover != Color.Empty) ? ForeHover : ForeNormal);
+            if (Turn >= 0f) fg = GdiHelpers.Mix(ForeNormal, ForeActive, Turn);
             fg = GdiHelpers.Fade(fg, Alpha);
 
             if (IsVectorGlyph(Glyph))
             {
                 float f = GdiHelpers.UiScale;
                 g.ScaleTransform(f, f);
-                DrawVectorGlyph(g, Glyph, fg, Width / f, Height / f, IsCircle);
+                DrawVectorGlyph(g, Glyph, fg, Width / f, Height / f, IsCircle, Turn);
             }
             else if (!string.IsNullOrEmpty(Glyph))
             {
@@ -626,7 +629,7 @@ namespace SpotifyOverlay
                 || g == "+" || g == "⌄" || g == "⌃" || g == "☰";
         }
 
-        private static void DrawVectorGlyph(Graphics g, string glyph, Color color, float w, float h, bool isCircle)
+        private static void DrawVectorGlyph(Graphics g, string glyph, Color color, float w, float h, bool isCircle, float turn)
         {
             float cx = w / 2f;
             float cy = h / 2f;
@@ -783,7 +786,7 @@ namespace SpotifyOverlay
                     }
                     else
                     {
-                        float d = glyph == "⌄" ? 1f : -1f;
+                        float d = turn >= 0f ? 1f - 2f * turn : glyph == "⌄" ? 1f : -1f;
                         g.DrawLines(p, new PointF[] { new PointF(cx - 5f, cy - 2.4f * d), new PointF(cx, cy + 2.6f * d), new PointF(cx + 5f, cy - 2.4f * d) });
                     }
                 }
@@ -958,6 +961,81 @@ namespace SpotifyOverlay
                     g.FillEllipse(br, cx - d / 2f, cy - d / 2f, d, d);
                 }
             }
+        }
+    }
+
+    // --- Drawer while it opens or closes ---
+    // Moving the real controls every frame would be slow, so a picture of them is drawn in slices:
+    // the rows glide in one after the other and the footer rides along with the lower edge.
+    internal class DrawerLayer : Control
+    {
+        public Bitmap Picture;
+        public float Progress;    // 0 = closed, 1 = open (already eased)
+        public bool Opening;
+        public float RowTime;     // 0..1, evenly over the opening; the rows follow it one after the other
+        public int RowsTop;       // first list row
+        public int FooterHeight;
+        public Color Back;
+        public Color Border;
+
+        public DrawerLayer()
+        {
+            this.SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.Opaque, true);
+        }
+
+        public void SetPicture(Bitmap picture)
+        {
+            if (Picture != null) Picture.Dispose();
+            Picture = picture;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            using (SolidBrush back = new SolidBrush(Back))
+            {
+                g.FillRectangle(back, ClientRectangle);
+                if (Picture == null) return;
+                int bottom = (int)Math.Round(Height * Progress);
+                int rowsEnd = Height - FooterHeight;
+                g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                g.PixelOffsetMode = PixelOffsetMode.Half;
+
+                int row = GdiHelpers.S(52);
+                int slice = 0;
+                for (int y = 0; y < rowsEnd; slice++)
+                {
+                    int h = Math.Min(y < RowsTop ? RowsTop - y : row, rowsEnd - y);
+                    // Opening: each slice starts a little later. Closing: all of them fade together.
+                    float q = Opening ? (RowTime - 0.06f * slice) / 0.5f : (Progress - 0.15f) / 0.85f;
+                    q = Math.Max(0f, Math.Min(1f, q));
+                    q = 1f - (1f - q) * (1f - q);
+                    if (q > 0f)
+                    {
+                        Rectangle to = new Rectangle(0, y - (int)Math.Round((1f - q) * GdiHelpers.S(22)), Width, h);
+                        g.DrawImage(Picture, to, new Rectangle(0, y, Width, h), GraphicsUnit.Pixel);
+                        if (q < 1f) using (SolidBrush veil = new SolidBrush(Color.FromArgb((int)(255 * (1f - q)), Back))) g.FillRectangle(veil, to);
+                    }
+                    y += h;
+                }
+
+                Rectangle foot = new Rectangle(0, bottom - FooterHeight, Width, FooterHeight);
+                g.DrawImage(Picture, foot, new Rectangle(0, rowsEnd, Width, FooterHeight), GraphicsUnit.Pixel);
+                float shown = Math.Max(0f, Math.Min(1f, Progress * 2f - 0.2f));
+                if (shown < 1f) using (SolidBrush veil = new SolidBrush(Color.FromArgb((int)(255 * (1f - shown)), Back))) g.FillRectangle(veil, foot);
+
+                // Outline of the overlay at its present height
+                g.PixelOffsetMode = PixelOffsetMode.Default;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(0.5f, -this.Top + 0.5f, Width - 1f, this.Top + bottom - 1f), 16f * GdiHelpers.UiScale))
+                using (Pen p = new Pen(Border, 1f)) g.DrawPath(p, path);
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) SetPicture(null);
+            base.Dispose(disposing);
         }
     }
 
@@ -1257,6 +1335,7 @@ namespace SpotifyOverlay
             get { return Math.Max(0f, TotalContentHeight - Height); }
         }
 
+        public int ContentVersion = 0;
         public List<MediaItem> Items { get { return items; } }
         public float ScrollPosition { get { return scrollY; } }
 
@@ -1268,6 +1347,7 @@ namespace SpotifyOverlay
 
         public void SetItems(List<MediaItem> newItems, string emptyMessage)
         {
+            ContentVersion++;
             items = newItems != null ? new List<MediaItem>(newItems) : new List<MediaItem>();
             emptyText = emptyMessage ?? "";
             scrollY = 0f;
@@ -1283,6 +1363,7 @@ namespace SpotifyOverlay
         public void AppendItems(List<MediaItem> moreItems)
         {
             if (moreItems == null || moreItems.Count == 0) return;
+            ContentVersion++;
             items.AddRange(moreItems);
             Invalidate();
         }
@@ -2174,7 +2255,7 @@ namespace SpotifyOverlay
         private string lastReportedBackendError = "";
         private readonly string debugLogPath;
         private const int MaxDebugLogBytes = 131072;
-        private const string AppVersion = "1.6.1";
+        private const string AppVersion = "1.6.2";
         private const string UpdateUrlPrefix = "https://github.com/stef-wef/Spotify-Lite/";
         private const string UpdateManifestUrl = "https://github.com/stef-wef/Spotify-Lite/raw/main/version.json";
         private const string TokenFileName = "d420a117a32841c2b3474932e49fb54b_token.json";
@@ -2619,6 +2700,7 @@ namespace SpotifyOverlay
         // Visible part of the window
         private RectangleF ShapeRect()
         {
+            if (drawerMoving) return new RectangleF(0, 0, this.Width, Lerp(S(H_COMPACT), S(H_EXPANDED), drawerOpen));
             if (mini <= 0f) return new RectangleF(0, 0, this.Width, this.Height);
             RectangleF to = MiniRect();
             return new RectangleF(Lerp(0, to.X, mini), Lerp(0, to.Y, mini), Lerp(this.Width, to.Width, mini), Lerp(this.Height, to.Height, mini));
@@ -2649,7 +2731,7 @@ namespace SpotifyOverlay
             leaveTimer.Tick += delegate
             {
                 if (!autoMini || !this.Visible || miniTo == 1f) { leaveTimer.Stop(); return; }
-                bool busy = isExpanded || openMenus > 0 || Control.MouseButtons != MouseButtons.None
+                bool busy = isExpanded || drawerMoving || openMenus > 0 || Control.MouseButtons != MouseButtons.None
                     || !this.CanFocus || loginInProgress || updateInProgress; // CanFocus: false while a dialog is open
                 if (busy || PointerInside())
                 {
@@ -3723,17 +3805,120 @@ namespace SpotifyOverlay
             PlayTrackAsync(item);
         }
 
+        // --- Opening and closing the drawer ---
+        private DrawerLayer drawerLayer;
+        private Timer drawerTimer;
+        private bool drawerMoving = false;
+        private float drawerOpen = 0f; // 0 = closed, 1 = open
+        private float drawerFrom = 0f;
+        private int drawerMs = 1;
+        private int drawerPictureVersion = 0;
+        private DateTime drawerStartUtc;
+
+        // Moves to the state in isExpanded, also from halfway back
+        private void MoveDrawer()
+        {
+            if (!this.Visible || !this.IsHandleCreated)
+            {
+                drawerOpen = isExpanded ? 1f : 0f;
+                EndDrawerMove();
+                return;
+            }
+            if (!drawerMoving)
+            {
+                drawerOpen = isExpanded ? 0f : 1f;
+                drawerMoving = true;
+                ApplyRoundedRegion(); // keeps the visible size while the window grows underneath
+                this.Height = S(H_EXPANDED);
+                drawerPanel.Visible = true;
+                if (drawerLayer == null)
+                {
+                    drawerLayer = new DrawerLayer();
+                    drawerLayer.Visible = false;
+                    this.Controls.Add(drawerLayer);
+                    drawerTimer = new Timer();
+                    drawerTimer.Interval = 10;
+                    drawerTimer.Tick += delegate { StepDrawer(); };
+                }
+                drawerLayer.Bounds = drawerPanel.Bounds;
+                drawerLayer.Back = bgMain;
+                drawerLayer.Border = borderOuter;
+                TakeDrawerPicture();
+                drawerLayer.Progress = drawerOpen;
+                drawerLayer.Visible = true;
+                drawerLayer.BringToFront();
+            }
+            drawerLayer.Opening = isExpanded;
+            drawerFrom = drawerOpen;
+            drawerLayer.RowTime = drawerFrom;
+            float way = Math.Abs((isExpanded ? 1f : 0f) - drawerOpen);
+            drawerMs = Math.Max(80, (int)((isExpanded ? 460 : 300) * way));
+            drawerStartUtc = DateTime.UtcNow;
+            drawerTimer.Start();
+        }
+
+        private void TakeDrawerPicture()
+        {
+            Bitmap b = new Bitmap(drawerPanel.Width, drawerPanel.Height, PixelFormat.Format32bppPArgb);
+            drawerPanel.DrawToBitmap(b, new Rectangle(0, 0, b.Width, b.Height));
+            drawerPictureVersion = trackList.ContentVersion;
+            drawerLayer.SetPicture(b);
+            drawerLayer.RowsTop = trackList.Top;
+            drawerLayer.FooterHeight = footerPanel.Height;
+        }
+
+        private void StepDrawer()
+        {
+            float t = (float)Math.Min(1.0, (DateTime.UtcNow - drawerStartUtc).TotalMilliseconds / drawerMs);
+            float to = isExpanded ? 1f : 0f;
+            if (t >= 1f || !this.Visible)
+            {
+                drawerOpen = to;
+                EndDrawerMove();
+                return;
+            }
+            float eased = isExpanded
+                ? 1f - (float)Math.Pow(1f - t, 3)                                       // quick start, soft landing
+                : t < 0.5f ? 4f * t * t * t : 1f - (float)Math.Pow(2f - 2f * t, 3) / 2f; // soft at both ends
+            drawerOpen = Lerp(drawerFrom, to, eased);
+            // A list that arrives on the way in is shown at once; on the way out the old picture stays
+            if (isExpanded && trackList.ContentVersion != drawerPictureVersion) TakeDrawerPicture();
+            drawerLayer.Progress = drawerOpen;
+            drawerLayer.RowTime = Lerp(drawerFrom, 1f, t);
+            drawerLayer.Back = bgMain;
+            drawerLayer.Border = borderOuter;
+            btnExpand.Turn = drawerOpen;
+            btnExpand.Invalidate();
+            headerPanel.Invalidate(new Rectangle(0, headerPanel.Height - S(16), headerPanel.Width, S(16)));
+            ApplyRoundedRegion();
+            drawerLayer.Invalidate();
+            this.Update();
+        }
+
+        private void EndDrawerMove()
+        {
+            if (drawerTimer != null) drawerTimer.Stop();
+            drawerMoving = false;
+            btnExpand.Turn = -1f;
+            btnExpand.Invalidate();
+            drawerPanel.Visible = isExpanded;
+            this.Height = S(isExpanded ? H_EXPANDED : H_COMPACT);
+            ApplyRoundedRegion();
+            if (drawerLayer != null)
+            {
+                drawerPanel.Update();
+                drawerLayer.Visible = false;
+                drawerLayer.SetPicture(null);
+            }
+            this.Invalidate(true);
+        }
+
         private void ToggleDrawer()
         {
             ShowFullView();
             isExpanded = !isExpanded;
+            MoveDrawer();
             if (!isExpanded && activeTab == "pick") RestoreViewBeforePicker();
-            this.SuspendLayout();
-            drawerPanel.Visible = isExpanded;
-            this.Height = S(isExpanded ? H_EXPANDED : H_COMPACT);
-            ApplyRoundedRegion();
-            this.ResumeLayout(true);
-            this.Invalidate();
 
             btnExpand.Glyph = isExpanded ? "⌃" : "⌄";
             btnExpand.IsActive = isExpanded;
@@ -6053,7 +6238,10 @@ namespace SpotifyOverlay
 
         private void ApplyUiSize(float scale)
         {
+            // Same size again: controls would keep their (equal) old fonts, which are disposed below
+            if (scale == GdiHelpers.UiScale) return;
             ShowFullView();
+            if (drawerMoving) { drawerOpen = isExpanded ? 1f : 0f; EndDrawerMove(); }
             Font[] old = CurrentFonts();
             GdiHelpers.UiScale = scale;
             CreateFonts();
@@ -6064,11 +6252,11 @@ namespace SpotifyOverlay
             foreach (KeyValuePair<Control, Rectangle> kv in baseBounds)
             {
                 ModernButton b = kv.Key as ModernButton;
-                for (int i = 0; i < old.Length; i++)
-                {
-                    if (kv.Key.Font == old[i]) kv.Key.Font = fresh[i];
-                    if (b != null && b.GlyphFont == old[i]) b.GlyphFont = fresh[i];
-                }
+                // By reference: a new font can equal another old one in value
+                int own = Array.FindIndex(old, delegate(Font o) { return ReferenceEquals(o, kv.Key.Font); });
+                if (own >= 0) kv.Key.Font = fresh[own];
+                int glyph = b == null ? -1 : Array.FindIndex(old, delegate(Font o) { return ReferenceEquals(o, b.GlyphFont); });
+                if (glyph >= 0) b.GlyphFont = fresh[glyph];
                 Rectangle r = kv.Value;
                 kv.Key.Bounds = new Rectangle(S(r.X), S(r.Y), S(r.Width), S(r.Height));
             }
@@ -7423,6 +7611,7 @@ namespace SpotifyOverlay
                 fadeTimer.Dispose();
             if (miniTimer != null) miniTimer.Dispose();
             if (leaveTimer != null) leaveTimer.Dispose();
+            if (drawerTimer != null) drawerTimer.Dispose();
                 if (mainMenu != null) { mainMenu.Dispose(); mainMenu = null; }
                 if (tip != null) { tip.Dispose(); tip = null; }
                 if (fontTrack != null) fontTrack.Dispose();
