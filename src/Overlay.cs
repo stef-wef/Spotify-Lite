@@ -966,103 +966,154 @@ namespace SpotifyOverlay
     }
 
     // --- Drawer while it opens or closes ---
-    // Moving the real controls every frame would be slow, so a picture of them is drawn in slices:
-    // the rows glide in one after the other and the footer rides along with the lower edge.
-    internal class DrawerLayer : Control
+    // A see-through window next to the header. Windows shows its shape and its content in one step, so no
+    // frame has the one without the other. The rows glide in one after the other from the header, and the
+    // outer end (footer, or the tabs when it opens upwards) rides along with the moving edge.
+    internal class DrawerGhost : Form
     {
-        public Bitmap Picture;
+        [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
+        [StructLayout(LayoutKind.Sequential)] private struct SIZE { public int W, H; }
+        [StructLayout(LayoutKind.Sequential, Pack = 1)] private struct BLENDFUNCTION { public byte Op, Flags, Alpha, Format; }
+        [StructLayout(LayoutKind.Sequential)] private struct BITMAPINFO { public int Size, Width, Height; public short Planes, BitCount; public int Compression, SizeImage, X, Y, Used, Important, Colors; }
+        [DllImport("user32.dll")] private static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr dst, ref POINT pos, ref SIZE size, IntPtr src, ref POINT srcPos, int key, ref BLENDFUNCTION blend, int flags);
+        [DllImport("gdi32.dll")] private static extern IntPtr CreateCompatibleDC(IntPtr dc);
+        [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr dc);
+        [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
+        [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr obj);
+        [DllImport("gdi32.dll")] private static extern IntPtr CreateDIBSection(IntPtr dc, ref BITMAPINFO info, int usage, out IntPtr bits, IntPtr section, int offset);
+
         public float Progress;    // 0 = closed, 1 = open (already eased)
+        public float RowTime;     // 0..1, evenly over the opening; the rows follow it one after the other
         public bool Opening;
         public bool Up;           // the drawer is above the header: everything mirrored
-        public float RowTime;     // 0..1, evenly over the opening; the rows follow it one after the other
         public int RowsTop;       // first list row
         public int FooterHeight;
         public Color Back;
         public Color Border;
+        private Bitmap picture;
+        private Bitmap frame;
+        private IntPtr dc, dib, oldObject;
 
-        public DrawerLayer()
+        public DrawerGhost()
         {
-            this.SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.Opaque, true);
+            this.FormBorderStyle = FormBorderStyle.None;
+            this.ShowInTaskbar = false;
+            this.StartPosition = FormStartPosition.Manual;
         }
 
-        public void SetPicture(Bitmap picture)
-        {
-            if (Picture != null) Picture.Dispose();
-            Picture = picture;
-        }
+        protected override bool ShowWithoutActivation { get { return true; } }
 
-        protected override void OnPaint(PaintEventArgs e)
+        protected override CreateParams CreateParams
         {
-            Graphics g = e.Graphics;
-            using (SolidBrush back = new SolidBrush(Back))
+            get
             {
-                g.FillRectangle(back, ClientRectangle);
-                if (Picture == null) return;
-                int bottom = (int)Math.Round(Height * Progress);
-                int rowsEnd = Height - FooterHeight;
-                if (Up) { PaintUp(g, Height - bottom, rowsEnd); return; }
-                g.InterpolationMode = InterpolationMode.NearestNeighbor;
-                g.PixelOffsetMode = PixelOffsetMode.Half;
-
-                int row = GdiHelpers.S(52);
-                int slice = 0;
-                for (int y = 0; y < rowsEnd; slice++)
-                {
-                    int h = Math.Min(y < RowsTop ? RowsTop - y : row, rowsEnd - y);
-                    // Opening: each slice starts a little later. Closing: all of them fade together.
-                    float q = Opening ? (RowTime - 0.06f * slice) / 0.5f : (Progress - 0.15f) / 0.85f;
-                    q = Math.Max(0f, Math.Min(1f, q));
-                    q = 1f - (1f - q) * (1f - q);
-                    if (q > 0f)
-                    {
-                        Rectangle to = new Rectangle(0, y - (int)Math.Round((1f - q) * GdiHelpers.S(22)), Width, h);
-                        g.DrawImage(Picture, to, new Rectangle(0, y, Width, h), GraphicsUnit.Pixel);
-                        if (q < 1f) using (SolidBrush veil = new SolidBrush(Color.FromArgb((int)(255 * (1f - q)), Back))) g.FillRectangle(veil, to);
-                    }
-                    y += h;
-                }
-
-                Rectangle foot = new Rectangle(0, bottom - FooterHeight, Width, FooterHeight);
-                g.DrawImage(Picture, foot, new Rectangle(0, rowsEnd, Width, FooterHeight), GraphicsUnit.Pixel);
-                float shown = Math.Max(0f, Math.Min(1f, Progress * 2f - 0.2f));
-                if (shown < 1f) using (SolidBrush veil = new SolidBrush(Color.FromArgb((int)(255 * (1f - shown)), Back))) g.FillRectangle(veil, foot);
-
-                // Outline of the overlay at its present height
-                g.PixelOffsetMode = PixelOffsetMode.Default;
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(0.5f, -this.Top + 0.5f, Width - 1f, this.Top + bottom - 1f), 16f * GdiHelpers.UiScale))
-                using (Pen p = new Pen(Border, 1f)) g.DrawPath(p, path);
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= 0x80000 | 0x20 | 0x8000000 | 0x80; // layered, clicks go through, never active, not in Alt+Tab
+                return cp;
             }
         }
 
-        // The footer stays next to the header, the rows come in from there, and the tabs ride on the upper edge
-        private void PaintUp(Graphics g, int edge, int rowsEnd)
+        public void SetPicture(Bitmap p)
         {
+            if (picture != null) picture.Dispose();
+            picture = p;
+            if (frame != null && (p == null || frame.Width != p.Width || frame.Height != p.Height)) FreeFrame();
+            if (p == null || frame != null) return;
+            BITMAPINFO info = new BITMAPINFO();
+            info.Size = 40;
+            info.Width = p.Width;
+            info.Height = -p.Height;
+            info.Planes = 1;
+            info.BitCount = 32;
+            IntPtr bits;
+            dc = CreateCompatibleDC(IntPtr.Zero);
+            dib = CreateDIBSection(dc, ref info, 0, out bits, IntPtr.Zero, 0);
+            oldObject = SelectObject(dc, dib);
+            frame = new Bitmap(p.Width, p.Height, p.Width * 4, PixelFormat.Format32bppPArgb, bits);
+        }
+
+        private void FreeFrame()
+        {
+            frame.Dispose();
+            frame = null;
+            SelectObject(dc, oldObject);
+            DeleteObject(dib);
+            DeleteDC(dc);
+        }
+
+        public void Render(int left, int top, double opacity)
+        {
+            using (Graphics g = Graphics.FromImage(frame)) Draw(g, frame.Width, frame.Height);
+            POINT pos = new POINT(), zero = new POINT();
+            pos.X = left;
+            pos.Y = top;
+            SIZE size = new SIZE();
+            size.W = frame.Width;
+            size.H = frame.Height;
+            BLENDFUNCTION blend = new BLENDFUNCTION();
+            blend.Alpha = (byte)Math.Round(255 * opacity);
+            blend.Format = 1;
+            UpdateLayeredWindow(this.Handle, IntPtr.Zero, ref pos, ref size, dc, ref zero, 0, ref blend, 2);
+        }
+
+        private void Draw(Graphics g, int w, int h)
+        {
+            g.Clear(Color.Transparent);
+            float open = h * Progress;
+            if (open < 1f) return;
+            float radius = 16f * GdiHelpers.UiScale;
+            // The side at the header has no corners of its own: the shape goes on beyond it
+            RectangleF shape = Up ? new RectangleF(0f, h - open, w, open + 2f * radius) : new RectangleF(0f, -2f * radius, w, open + 2f * radius);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath path = GdiHelpers.CreateRoundRect(shape, radius))
+            using (SolidBrush b = new SolidBrush(Back)) g.FillPath(b, path);
+
+            using (GraphicsPath inner = GdiHelpers.CreateRoundRect(RectangleF.Inflate(shape, -1f, -1f), radius - 1f)) g.SetClip(inner);
+            g.SmoothingMode = SmoothingMode.None;
             g.InterpolationMode = InterpolationMode.NearestNeighbor;
             g.PixelOffsetMode = PixelOffsetMode.Half;
             int row = GdiHelpers.S(52);
+            int rowsEnd = h - FooterHeight;
             int rows = (rowsEnd - RowsTop + row - 1) / row;
-            for (int i = 0; i <= rows; i++)
+            for (int i = 0; i < rows; i++)
             {
-                int y = i == rows ? rowsEnd : RowsTop + i * row;
-                int h = i == rows ? FooterHeight : Math.Min(row, rowsEnd - y);
-                float q = Opening ? (RowTime - 0.06f * (rows - i)) / 0.5f : (Progress - 0.15f) / 0.85f;
-                q = Math.Max(0f, Math.Min(1f, q));
-                q = 1f - (1f - q) * (1f - q);
-                if (q > 0f) DrawSlice(g, y, y + (int)Math.Round((1f - q) * GdiHelpers.S(22)), h, q);
+                int y = RowsTop + i * row;
+                DrawSlice(g, w, y, y, Math.Min(row, rowsEnd - y), Appear(Up ? rows - i : i + 1), true);
             }
-            DrawSlice(g, 0, edge, RowsTop, Math.Max(0f, Math.Min(1f, Progress * 2f - 0.2f)));
-
+            float edge = Math.Max(0f, Math.Min(1f, Progress * 2f - 0.2f));
+            if (Up)
+            {
+                DrawSlice(g, w, rowsEnd, rowsEnd, FooterHeight, Appear(0), true);
+                DrawSlice(g, w, 0, h - (int)Math.Round(open), RowsTop, edge, false);
+            }
+            else
+            {
+                DrawSlice(g, w, 0, 0, RowsTop, Appear(0), true);
+                DrawSlice(g, w, rowsEnd, (int)Math.Round(open) - FooterHeight, FooterHeight, edge, false);
+            }
+            g.ResetClip();
             g.PixelOffsetMode = PixelOffsetMode.Default;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(0.5f, edge + 0.5f, Width - 1f, Parent.Height - edge - 1f), 16f * GdiHelpers.UiScale))
+            using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(0.5f, shape.Y + 0.5f, w - 1f, shape.Height - 1f), radius))
             using (Pen p = new Pen(Border, 1f)) g.DrawPath(p, path);
         }
 
-        private void DrawSlice(Graphics g, int from, int to, int height, float visible)
+        // Opening: each slice, counted from the header, starts a little later. Closing: all of them fade together.
+        private float Appear(int index)
         {
-            Rectangle r = new Rectangle(0, to, Width, height);
-            g.DrawImage(Picture, r, new Rectangle(0, from, Width, height), GraphicsUnit.Pixel);
+            float q = Opening ? (RowTime - 0.05f * index) / 0.5f : (Progress - 0.1f) / 0.8f;
+            q = Math.Max(0f, Math.Min(1f, q));
+            return q * q * (3f - 2f * q);
+        }
+
+        private void DrawSlice(Graphics g, int w, int from, int to, int height, float visible, bool glide)
+        {
+            if (visible <= 0f) return;
+            if (glide) to += (Up ? 1 : -1) * (int)Math.Round((1f - visible) * GdiHelpers.S(22));
+            Rectangle r = new Rectangle(0, to, w, height);
+            // Tabs and footer pass over the rows and have to cover them
+            if (!glide) using (SolidBrush b = new SolidBrush(Back)) g.FillRectangle(b, r);
+            g.DrawImage(picture, r, new Rectangle(0, from, w, height), GraphicsUnit.Pixel);
             if (visible < 1f) using (SolidBrush veil = new SolidBrush(Color.FromArgb((int)(255 * (1f - visible)), Back))) g.FillRectangle(veil, r);
         }
 
@@ -2289,7 +2340,7 @@ namespace SpotifyOverlay
         private string lastReportedBackendError = "";
         private readonly string debugLogPath;
         private const int MaxDebugLogBytes = 131072;
-        private const string AppVersion = "1.6.6";
+        private const string AppVersion = "1.6.7";
         private const string UpdateUrlPrefix = "https://github.com/stef-wef/Spotify-Lite/";
         private const string UpdateManifestUrl = "https://github.com/stef-wef/Spotify-Lite/raw/main/version.json";
         private const string TokenFileName = "d420a117a32841c2b3474932e49fb54b_token.json";
@@ -2745,8 +2796,9 @@ namespace SpotifyOverlay
         {
             if (drawerMoving)
             {
-                float h = Lerp(S(H_COMPACT), S(H_EXPANDED), drawerOpen);
-                return new RectangleF(0, drawerUp ? S(H_EXPANDED) - h : 0, this.Width, h);
+                // Only the header; no corners where the moving drawer joins it
+                float beyond = Math.Min(DrawerJoin, drawerPanel.Height * drawerOpen);
+                return new RectangleF(0, drawerUp ? -beyond : 0, this.Width, S(H_COMPACT) + beyond);
             }
             if (mini <= 0f) return new RectangleF(0, 0, this.Width, this.Height);
             RectangleF to = MiniRect();
@@ -3860,14 +3912,19 @@ namespace SpotifyOverlay
         }
 
         // --- Opening and closing the drawer ---
-        private DrawerLayer drawerLayer;
+        [DllImport("dwmapi.dll")] private static extern int DwmFlush();
+        [DllImport("winmm.dll")] private static extern int timeBeginPeriod(int ms);
+        [DllImport("winmm.dll")] private static extern int timeEndPeriod(int ms);
+        [DllImport("user32.dll")] private static extern bool RedrawWindow(IntPtr h, IntPtr rect, IntPtr region, int flags);
+        private DrawerGhost drawerGhost;
         private Timer drawerTimer;
         private bool drawerMoving = false;
         private float drawerOpen = 0f; // 0 = closed, 1 = open
         private float drawerFrom = 0f;
         private int drawerMs = 1;
         private int drawerPictureVersion = 0;
-        private DateTime drawerStartUtc;
+        private float drawerElapsed = 0f; // ms of the animation that were really shown
+        private long drawerLastTick = 0;
 
         private bool drawerUp = false; // the open drawer is above the header
 
@@ -3902,7 +3959,8 @@ namespace SpotifyOverlay
             this.SetBounds(this.Left, headerY - shift, S(W), S(open ? H_EXPANDED : H_COMPACT));
         }
 
-        // Moves to the state in isExpanded, also from halfway back
+        // Moves to the state in isExpanded, also from halfway back. While it moves, the window itself is only as
+        // big as the header; the drawer is drawn by drawerGhost.
         private void MoveDrawer()
         {
             if (!drawerMoving && isExpanded) drawerUp = ShouldOpenUp();
@@ -3915,35 +3973,33 @@ namespace SpotifyOverlay
             if (!drawerMoving)
             {
                 drawerOpen = isExpanded ? 0f : 1f;
-                drawerMoving = true;
-                if (!drawerUp) ApplyRoundedRegion(); // keeps the visible size while the window grows underneath
-                SetDrawerRoom(true);
-                if (drawerUp) { ApplyRoundedRegion(); this.Update(); }
-                drawerPanel.Visible = true;
-                if (drawerLayer == null)
+                if (drawerGhost == null)
                 {
-                    drawerLayer = new DrawerLayer();
-                    drawerLayer.Visible = false;
-                    this.Controls.Add(drawerLayer);
+                    drawerGhost = new DrawerGhost();
+                    drawerGhost.Owner = this; // stays above this window
                     drawerTimer = new Timer();
                     drawerTimer.Interval = 10;
                     drawerTimer.Tick += delegate { StepDrawer(); };
                 }
-                drawerLayer.Bounds = drawerPanel.Bounds;
-                drawerLayer.Back = bgMain;
-                drawerLayer.Border = borderOuter;
+                drawerPanel.Visible = true;
                 TakeDrawerPicture();
-                drawerLayer.Progress = drawerOpen;
-                drawerLayer.Visible = true;
-                drawerLayer.BringToFront();
+                drawerGhost.Up = drawerUp;
+                drawerGhost.Opening = isExpanded;
+                RenderDrawer(isExpanded ? 0f : 1f);
+                drawerGhost.Show();
+                if (!isExpanded) DwmFlush(); // it has to be visible before the real drawer goes away
+                drawerMoving = true;
+                SetDrawerRoom(false);
+                ApplyRoundedRegion();
+                RedrawNow();
+                timeBeginPeriod(1);
             }
-            drawerLayer.Up = drawerUp;
-            drawerLayer.Opening = isExpanded;
+            drawerGhost.Opening = isExpanded;
             drawerFrom = drawerOpen;
-            drawerLayer.RowTime = drawerFrom;
             float way = Math.Abs((isExpanded ? 1f : 0f) - drawerOpen);
-            drawerMs = Math.Max(80, (int)((isExpanded ? 460 : 300) * way));
-            drawerStartUtc = DateTime.UtcNow;
+            drawerMs = Math.Max(120, (int)((isExpanded ? 440 : 320) * way));
+            drawerElapsed = 0f;
+            drawerLastTick = 0;
             drawerTimer.Start();
         }
 
@@ -3952,14 +4008,36 @@ namespace SpotifyOverlay
             Bitmap b = new Bitmap(drawerPanel.Width, drawerPanel.Height, PixelFormat.Format32bppPArgb);
             drawerPanel.DrawToBitmap(b, new Rectangle(0, 0, b.Width, b.Height));
             drawerPictureVersion = trackList.ContentVersion;
-            drawerLayer.SetPicture(b);
-            drawerLayer.RowsTop = trackList.Top;
-            drawerLayer.FooterHeight = footerPanel.Height;
+            drawerGhost.SetPicture(b);
+            drawerGhost.RowsTop = trackList.Top;
+            drawerGhost.FooterHeight = footerPanel.Height;
+        }
+
+        // Up to this length of the drawer the corners of the header still belong to its shape
+        private float DrawerJoin { get { return 40f * GdiHelpers.UiScale; } }
+
+        private void RenderDrawer(float rowTime)
+        {
+            drawerGhost.Progress = drawerOpen;
+            drawerGhost.RowTime = rowTime;
+            drawerGhost.Back = bgMain;
+            drawerGhost.Border = borderOuter;
+            int headerY = this.Top + headerPanel.Top;
+            drawerGhost.Render(this.Left, drawerUp ? headerY - drawerPanel.Height : headerY + S(H_COMPACT), this.Opacity);
+        }
+
+        private void RedrawNow()
+        {
+            RedrawWindow(this.Handle, IntPtr.Zero, IntPtr.Zero, 0x1 | 0x80 | 0x100); // everything, at once
         }
 
         private void StepDrawer()
         {
-            float t = (float)Math.Min(1.0, (DateTime.UtcNow - drawerStartUtc).TotalMilliseconds / drawerMs);
+            // Counts at most two screen frames per step: after a delay it goes on from there instead of jumping
+            long now = Stopwatch.GetTimestamp();
+            if (drawerLastTick != 0) drawerElapsed += Math.Min(34f, (now - drawerLastTick) * 1000f / Stopwatch.Frequency);
+            drawerLastTick = now;
+            float t = Math.Min(1f, drawerElapsed / drawerMs);
             float to = isExpanded ? 1f : 0f;
             if (t >= 1f || !this.Visible)
             {
@@ -3967,43 +4045,38 @@ namespace SpotifyOverlay
                 EndDrawerMove();
                 return;
             }
-            float eased = isExpanded
-                ? 1f - (float)Math.Pow(1f - t, 3)                                       // quick start, soft landing
-                : t < 0.5f ? 4f * t * t * t : 1f - (float)Math.Pow(2f - 2f * t, 3) / 2f; // soft at both ends
-            drawerOpen = Lerp(drawerFrom, to, eased);
+            float eased = isExpanded ? 1f - (float)Math.Pow(1f - t, 1.6) : t; // opening lands more softly
+            bool corners = drawerPanel.Height * drawerOpen < DrawerJoin;
+            drawerOpen = Lerp(drawerFrom, to, eased * eased * (3f - 2f * eased));
             // A list that arrives on the way in is shown at once; on the way out the old picture stays
             if (isExpanded && trackList.ContentVersion != drawerPictureVersion) TakeDrawerPicture();
-            drawerLayer.Progress = drawerOpen;
-            drawerLayer.RowTime = Lerp(drawerFrom, 1f, t);
-            drawerLayer.Back = bgMain;
-            drawerLayer.Border = borderOuter;
+            if (corners || drawerPanel.Height * drawerOpen < DrawerJoin) ApplyRoundedRegion();
+            RenderDrawer(Lerp(drawerFrom, 1f, t));
             btnExpand.Turn = drawerOpen;
             btnExpand.Invalidate();
             if (drawerUp) headerPanel.Invalidate(true); // its glow moves to the other side
-            else headerPanel.Invalidate(new Rectangle(0, headerPanel.Height - S(16), headerPanel.Width, S(16)));
-            ApplyRoundedRegion();
-            drawerLayer.Invalidate();
             this.Update();
+            DwmFlush(); // one step per screen frame
         }
 
         private void EndDrawerMove()
         {
+            bool wasMoving = drawerMoving;
             if (drawerTimer != null) drawerTimer.Stop();
             drawerMoving = false;
             btnExpand.Turn = -1f;
-            btnExpand.Invalidate();
+            if (wasMoving && this.Visible) RenderDrawer(1f);
             drawerPanel.Visible = isExpanded;
             SetDrawerRoom(isExpanded);
             if (!isExpanded) drawerUp = false;
             ApplyRoundedRegion();
             UpdateArrow();
-            if (drawerLayer != null)
-            {
-                drawerPanel.Update();
-                drawerLayer.Visible = false;
-                drawerLayer.SetPicture(null);
-            }
-            this.Invalidate(true);
+            if (!wasMoving) { this.Invalidate(true); return; }
+            RedrawNow();
+            timeEndPeriod(1);
+            if (this.Visible) DwmFlush(); // the real drawer is on the screen before its picture goes
+            drawerGhost.Hide();
+            drawerGhost.SetPicture(null);
         }
 
         private void ToggleDrawer()
@@ -7795,6 +7868,7 @@ namespace SpotifyOverlay
             if (miniTimer != null) miniTimer.Dispose();
             if (leaveTimer != null) leaveTimer.Dispose();
             if (drawerTimer != null) drawerTimer.Dispose();
+            if (drawerGhost != null) drawerGhost.Dispose();
                 if (mainMenu != null) { mainMenu.Dispose(); mainMenu = null; }
                 if (tip != null) { tip.Dispose(); tip = null; }
                 if (fontTrack != null) fontTrack.Dispose();
