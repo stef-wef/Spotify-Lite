@@ -30,22 +30,20 @@ copy /Y "%SRC%\config\app.toml" "%DEST%\config\app.toml" >nul
 echo [2/3] Erstelle Verknuepfungen (Desktop & Startmenue) ...
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws = New-Object -ComObject WScript.Shell; $d = Join-Path $env:LOCALAPPDATA 'SpotifyLite\app'; foreach ($lp in @((Join-Path $env:USERPROFILE 'Desktop\Spotify Lite.lnk'), (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Spotify Lite.lnk'))) { $s = $ws.CreateShortcut($lp); $s.TargetPath = (Join-Path $d 'SpotifyOverlay.exe'); $s.WorkingDirectory = $d; $s.IconLocation = (Join-Path $d 'SpotifyLite.ico') + ',0'; $s.Description = 'Spotify Lite starten'; $s.Save() }"
 
-echo [3/3] Pruefe Spotify-Login ...
+echo [3/3] Starte Spotify Lite ...
 if not exist "%DEST%\cache\d420a117a32841c2b3474932e49fb54b_token.json" (
     echo.
     echo ------------------------------------------------
-    echo Dein Browser oeffnet sich gleich fuer den offiziellen
-    echo Spotify-Login. Einmal einloggen und bestaetigen!
+    echo Starte Spotify Lite ^& oeffne Browser automatisch
+    echo fuer den offiziellen Spotify-Login!
     echo (Hinweis: Spotify Premium wird benoetigt.)
     echo ------------------------------------------------
     echo.
-    "%DEST%\spotify_player.exe" -c "%DEST%\config" -C "%DEST%\cache" authenticate
-    echo.
+    start "" "%DEST%\SpotifyOverlay.exe" --login
+) else (
+    start "" "%DEST%\SpotifyOverlay.exe"
 )
 
-echo Starte Spotify Lite ...
-start "" "%DEST%\SpotifyOverlay.exe"
-echo.
 echo ================================================
 echo Fertig! Spotify Lite laeuft jetzt.
 echo - Ein-/Ausblenden: Alt + M

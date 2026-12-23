@@ -29,12 +29,25 @@ namespace SpotifyOverlay
         internal static readonly uint WM_SHOW_EXISTING = RegisterWindowMessage("WM_SPOTIFY_LITE_SHOW_EXISTING");
 
         [STAThread]
-        static void Main()
+        static void Main(string[] args)
         {
             try { SetProcessDPIAware(); } catch { }
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // TLS 1.2
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+
+            bool autoLogin = false;
+            if (args != null)
+            {
+                for (int i = 0; i < args.Length; i++)
+                {
+                    if (string.Equals(args[i], "--login", StringComparison.OrdinalIgnoreCase))
+                    {
+                        autoLogin = true;
+                        break;
+                    }
+                }
+            }
 
             bool createdNew;
             using (System.Threading.Mutex mutex = new System.Threading.Mutex(true, "Local\\SpotifyLiteOverlay_SingleInstance", out createdNew))
@@ -44,7 +57,7 @@ namespace SpotifyOverlay
                     PostMessage((IntPtr)0xFFFF, WM_SHOW_EXISTING, IntPtr.Zero, IntPtr.Zero);
                     return;
                 }
-                Application.Run(new OverlayForm());
+                Application.Run(new OverlayForm(autoLogin));
             }
         }
     }
@@ -1883,9 +1896,15 @@ namespace SpotifyOverlay
 
         private readonly string settingsPath;
         private readonly string recentSearchesPath;
+        private bool autoLoginOnStart = false;
 
-        public OverlayForm()
+        public OverlayForm() : this(false)
         {
+        }
+
+        public OverlayForm(bool autoLogin)
+        {
+            autoLoginOnStart = autoLogin;
             settingsPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "overlay_settings.txt");
             recentSearchesPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "recent_searches.txt");
             LoadRecentSearches();
@@ -1941,7 +1960,14 @@ namespace SpotifyOverlay
                 Application.AddMessageFilter(this);
                 EnsureHiddenBackendRunning();
                 SyncBackendVolume();
-                PollNowPlayingAsync();
+                if (autoLoginOnStart && string.IsNullOrEmpty(ReadAccessToken()))
+                {
+                    StartInteractiveLogin();
+                }
+                else
+                {
+                    PollNowPlayingAsync();
+                }
             };
             this.FormClosing += delegate(object s, FormClosingEventArgs e)
             {
@@ -3576,6 +3602,23 @@ namespace SpotifyOverlay
             keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, UIntPtr.Zero);
         }
 
+        private static string ExtractSpotifyAuthUrl(string line)
+        {
+            if (string.IsNullOrEmpty(line)) return null;
+            int idx = line.IndexOf("https://accounts.spotify.com/", StringComparison.OrdinalIgnoreCase);
+            if (idx < 0) return null;
+
+            int end = idx;
+            while (end < line.Length)
+            {
+                char ch = line[end];
+                if (char.IsWhiteSpace(ch) || ch == '"' || ch == '\'' || ch == '>' || ch == ')') break;
+                end++;
+            }
+            if (end <= idx) return null;
+            return line.Substring(idx, end - idx);
+        }
+
         private void StartInteractiveLogin()
         {
             if (loginInProgress) return;
@@ -3593,7 +3636,7 @@ namespace SpotifyOverlay
             StopBackend();
             loginInProgress = true;
             lblTrack.Text = "Spotify Lite";
-            lblArtist.Text = "Im Browser bei Spotify anmelden...";
+            lblArtist.Text = "Öffne Browser für Spotify-Login...";
             lblFooterStatus.Text = "Warte auf Spotify-Login...";
             btnTerminal.Glyph = "Login...";
             btnTerminal.Invalidate();
@@ -3601,27 +3644,106 @@ namespace SpotifyOverlay
             string args = (GetBackendCliArgs() + " authenticate").Trim();
             Task.Run(delegate
             {
+                int exitCode = 0;
+                bool startFailed = false;
+                string startErr = "";
+                string lastOpenedUrl = "";
+                object urlLock = new object();
+
+                DataReceivedEventHandler handleLine = delegate(object sender, DataReceivedEventArgs e)
+                {
+                    if (e == null || string.IsNullOrEmpty(e.Data)) return;
+                    string url = ExtractSpotifyAuthUrl(e.Data);
+                    if (string.IsNullOrEmpty(url)) return;
+
+                    bool shouldOpen = false;
+                    lock (urlLock)
+                    {
+                        if (url != lastOpenedUrl)
+                        {
+                            lastOpenedUrl = url;
+                            shouldOpen = true;
+                        }
+                    }
+
+                    if (shouldOpen)
+                    {
+                        try
+                        {
+                            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                            SafeUi(delegate
+                            {
+                                lblArtist.Text = "Browser geöffnet — bei Spotify anmelden";
+                                lblFooterStatus.Text = "Im Browser anmelden & bestätigen...";
+                            });
+                        }
+                        catch
+                        {
+                            SafeUi(delegate
+                            {
+                                try { Clipboard.SetText(url); } catch { }
+                                MessageBox.Show(
+                                    "Der Browser konnte nicht automatisch geöffnet werden.\nDer Login-Link wurde in die Zwischenablage kopiert — einfach im Browser einfügen:\n\n" + url,
+                                    "Spotify Lite Login",
+                                    MessageBoxButtons.OK,
+                                    MessageBoxIcon.Information);
+                            });
+                        }
+                    }
+                };
+
                 try
                 {
                     ProcessStartInfo psi = new ProcessStartInfo();
                     psi.FileName = exe;
                     psi.Arguments = args;
                     psi.WorkingDirectory = Path.GetDirectoryName(exe);
-                    psi.WindowStyle = ProcessWindowStyle.Normal;
-                    psi.UseShellExecute = true;
-                    Process proc = Process.Start(psi);
-                    if (proc != null)
+                    psi.UseShellExecute = false;
+                    psi.CreateNoWindow = true;
+                    psi.RedirectStandardOutput = true;
+                    psi.RedirectStandardError = true;
+                    psi.RedirectStandardInput = true;
+
+                    using (Process proc = new Process())
                     {
+                        proc.StartInfo = psi;
+                        proc.OutputDataReceived += handleLine;
+                        proc.ErrorDataReceived += handleLine;
+                        proc.Start();
+                        proc.BeginOutputReadLine();
+                        proc.BeginErrorReadLine();
                         proc.WaitForExit();
-                        proc.Dispose();
+                        exitCode = proc.ExitCode;
                     }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    startFailed = true;
+                    startErr = ex.Message;
+                }
 
                 SafeUi(delegate
                 {
                     loginInProgress = false;
                     bool ok = !string.IsNullOrEmpty(ReadAccessToken());
+
+                    if (exitCode == -1073741515) // 0xC0000135: missing VC++ runtime DLL
+                    {
+                        MessageBox.Show(
+                            "Für Spotify Lite fehlt eine Windows-Systemkomponente (Microsoft Visual C++ Redistributable x64).\n\nBitte installiere sie kurz unter:\nhttps://aka.ms/vs/17/release/vc_redist.x64.exe",
+                            "Spotify Lite - Komponente fehlt",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Error);
+                    }
+                    else if (startFailed)
+                    {
+                        MessageBox.Show(
+                            "Login konnte nicht gestartet werden:\n" + startErr,
+                            "Spotify Lite",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Error);
+                    }
+
                     if (ok)
                     {
                         btnTerminal.Glyph = "↻ Engine";
