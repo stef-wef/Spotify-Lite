@@ -1,6 +1,6 @@
 {
-  "version": "1.5.1",
-  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip?v=1.5.1",
-  "sha256": "1c07e7920df475c5bbecc56981fe21081b168331a2576441770eee757e076b26",
-  "notes": "Das Plus zeigt deine Playlists jetzt als Liste mit Covern. Menü aufgeräumt, Statusmeldungen unten bleiben nicht mehr stehen."
+  "version": "1.6.0",
+  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip?v=1.6.0",
+  "sha256": "b38c1100fe2a1390c83f23118c7f741ab5cc51a05b8c5df07cfa032f4072a172",
+  "notes": "Neu: Ohne Maus schrumpft das Overlay weich auf Cover, Titel und Fortschritt, beim Darüberfahren wächst es wieder. Zuletzt gespielte oder ergänzte Playlists stehen oben."
 }
