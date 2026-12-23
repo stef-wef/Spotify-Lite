@@ -1822,6 +1822,9 @@ namespace SpotifyOverlay
         private bool backendOnline = false;
         private bool startedBackendMyself = false;
         private bool loginInProgress = false;
+        private bool updateInProgress = false;
+        private const string AppVersion = "1.1.0";
+        private const string UpdateManifestUrl = "https://raw.githubusercontent.com/stef-wef/Spotify-Lite/main/version.json";
         private const string TokenFileName = "d420a117a32841c2b3474932e49fb54b_token.json";
 
         private bool IsPortableConfigMode()
@@ -1968,6 +1971,13 @@ namespace SpotifyOverlay
                 {
                     PollNowPlayingAsync();
                 }
+
+                // Non-blocking silent startup update check from GitHub
+                Task.Run(delegate
+                {
+                    System.Threading.Thread.Sleep(3000);
+                    CheckForUpdatesAsync(false);
+                });
             };
             this.FormClosing += delegate(object s, FormClosingEventArgs e)
             {
@@ -3553,6 +3563,7 @@ namespace SpotifyOverlay
             });
             menu.Items.Add("Bei Spotify anmelden / Konto wechseln", null, delegate { SwitchAccountAndLogin(); });
             menu.Items.Add("Audio-Engine neu starten", null, delegate { RestartHiddenBackend(); });
+            menu.Items.Add("Nach Updates suchen (v" + AppVersion + ")", null, delegate { CheckForUpdatesAsync(true); });
             menuDynamicColors = new ToolStripMenuItem("Album-Farben (Dynamisch)");
             menuDynamicColors.Checked = dynamicAlbumTheme;
             menuDynamicColors.CheckOnClick = true;
@@ -3579,6 +3590,193 @@ namespace SpotifyOverlay
             trayIcon.ContextMenuStrip = menu;
             trayIcon.Visible = true;
             trayIcon.DoubleClick += delegate { ToggleVisibility(); };
+        }
+
+        private static int CompareVersions(string a, string b)
+        {
+            int[] pa = ParseVersionParts(a);
+            int[] pb = ParseVersionParts(b);
+            for (int i = 0; i < 3; i++)
+            {
+                if (pa[i] != pb[i]) return pa[i] > pb[i] ? 1 : -1;
+            }
+            return 0;
+        }
+
+        private static int[] ParseVersionParts(string v)
+        {
+            int[] res = new int[] { 0, 0, 0 };
+            if (string.IsNullOrEmpty(v)) return res;
+            string clean = v.Trim().TrimStart('v', 'V');
+            string[] segs = clean.Split('.');
+            for (int i = 0; i < 3 && i < segs.Length; i++)
+            {
+                int val;
+                if (int.TryParse(segs[i], out val)) res[i] = val;
+            }
+            return res;
+        }
+
+        private void CheckForUpdatesAsync(bool manualCheck)
+        {
+            if (updateInProgress) return;
+            Task.Run(delegate
+            {
+                try
+                {
+                    string url = UpdateManifestUrl + "?t=" + DateTime.UtcNow.Ticks;
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                    req.Method = "GET";
+                    req.Timeout = 4500;
+                    req.UserAgent = "SpotifyLite/" + AppVersion;
+                    req.CachePolicy = new System.Net.Cache.RequestCachePolicy(System.Net.Cache.RequestCacheLevel.NoCacheNoStore);
+
+                    string json = "";
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    {
+                        json = sr.ReadToEnd();
+                    }
+
+                    if (string.IsNullOrEmpty(json)) throw new Exception("Leere Antwort vom Update-Server.");
+
+                    JavaScriptSerializer ser = new JavaScriptSerializer();
+                    Dictionary<string, object> dict = ser.Deserialize<Dictionary<string, object>>(json);
+                    string remoteVersion = SafeStr(dict, "version");
+                    string zipUrl = SafeStr(dict, "zip_url");
+                    string notes = SafeStr(dict, "notes");
+
+                    if (CompareVersions(remoteVersion, AppVersion) > 0 && !string.IsNullOrEmpty(zipUrl))
+                    {
+                        SafeUi(delegate
+                        {
+                            string msg = "Eine neue Version von Spotify Lite ist verfügbar!\n\n"
+                                + "Installiert: v" + AppVersion + "\n"
+                                + "Neu:        v" + remoteVersion;
+                            if (!string.IsNullOrEmpty(notes)) msg += "\n\nNeuerungen:\n" + notes;
+                            msg += "\n\nMöchtest du das Update jetzt automatisch von GitHub installieren?";
+
+                            DialogResult dr = MessageBox.Show(msg, "Spotify Lite - Update verfügbar", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+                            if (dr == DialogResult.Yes)
+                            {
+                                DownloadAndApplyUpdateAsync(zipUrl, remoteVersion);
+                            }
+                        });
+                    }
+                    else if (manualCheck)
+                    {
+                        SafeUi(delegate
+                        {
+                            MessageBox.Show(
+                                "Du nutzt bereits die neueste Version von Spotify Lite (v" + AppVersion + ").",
+                                "Spotify Lite - Aktuell",
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Information);
+                        });
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (manualCheck)
+                    {
+                        SafeUi(delegate
+                        {
+                            MessageBox.Show(
+                                "Update-Prüfung fehlgeschlagen:\n" + ex.Message,
+                                "Spotify Lite - Update",
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Warning);
+                        });
+                    }
+                }
+            });
+        }
+
+        private void DownloadAndApplyUpdateAsync(string zipUrl, string newVersion)
+        {
+            if (updateInProgress) return;
+            updateInProgress = true;
+            SafeUi(delegate { lblFooterStatus.Text = "Lade Update v" + newVersion + "..."; });
+
+            Task.Run(delegate
+            {
+                string tempDir = Path.Combine(Path.GetTempPath(), "SpotifyLite_Update");
+                string zipPath = Path.Combine(tempDir, "update.zip");
+                string extractDir = Path.Combine(tempDir, "extracted");
+                string batPath = Path.Combine(tempDir, "apply_update.bat");
+                string appDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
+
+                try
+                {
+                    if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+                    Directory.CreateDirectory(tempDir);
+
+                    using (WebClient wc = new WebClient())
+                    {
+                        wc.Headers.Add("User-Agent", "SpotifyLite/" + AppVersion);
+                        wc.DownloadFile(zipUrl, zipPath);
+                    }
+
+                    FileInfo fi = new FileInfo(zipPath);
+                    if (!fi.Exists || fi.Length < 102400)
+                    {
+                        throw new Exception("Die heruntergeladene Update-Datei ist unvollständig.");
+                    }
+
+                    StringBuilder sb = new StringBuilder();
+                    sb.AppendLine("@echo off");
+                    sb.AppendLine("setlocal");
+                    sb.AppendLine("timeout /t 2 /nobreak >nul");
+                    sb.AppendLine("set \"ZIP=" + zipPath + "\"");
+                    sb.AppendLine("set \"EXT=" + extractDir + "\"");
+                    sb.AppendLine("set \"DEST=" + appDir + "\"");
+                    sb.AppendLine("powershell -NoProfile -ExecutionPolicy Bypass -Command \"Expand-Archive -Path '%ZIP%' -DestinationPath '%EXT%' -Force\"");
+                    sb.AppendLine("set \"NEWAPP=%EXT%\\Spotify Lite\\app\"");
+                    sb.AppendLine("if not exist \"%NEWAPP%\\SpotifyOverlay.exe\" exit /b 1");
+                    sb.AppendLine("taskkill /F /IM SpotifyOverlay.exe >nul 2>&1");
+                    sb.AppendLine("timeout /t 1 /nobreak >nul");
+                    sb.AppendLine("copy /Y \"%NEWAPP%\\SpotifyOverlay.exe\" \"%DEST%\\SpotifyOverlay.exe\" >nul");
+                    sb.AppendLine("if exist \"%NEWAPP%\\SpotifyLite.ico\" copy /Y \"%NEWAPP%\\SpotifyLite.ico\" \"%DEST%\\SpotifyLite.ico\" >nul");
+                    sb.AppendLine("if exist \"%DEST%\\config\" if exist \"%NEWAPP%\\config\\app.toml\" copy /Y \"%NEWAPP%\\config\\app.toml\" \"%DEST%\\config\\app.toml\" >nul");
+                    sb.AppendLine("if exist \"%DEST%\\spotify_player.exe\" if exist \"%NEWAPP%\\spotify_player.exe\" (");
+                    sb.AppendLine("    taskkill /F /IM spotify_player.exe >nul 2>&1");
+                    sb.AppendLine("    timeout /t 1 /nobreak >nul");
+                    sb.AppendLine("    copy /Y \"%NEWAPP%\\spotify_player.exe\" \"%DEST%\\spotify_player.exe\" >nul");
+                    sb.AppendLine(")");
+                    sb.AppendLine("start \"\" \"%DEST%\\SpotifyOverlay.exe\"");
+                    sb.AppendLine("rd /s /q \"" + tempDir + "\" >nul 2>&1");
+                    sb.AppendLine("endlocal");
+
+                    File.WriteAllText(batPath, sb.ToString(), Encoding.ASCII);
+
+                    SafeUi(delegate
+                    {
+                        ProcessStartInfo psi = new ProcessStartInfo();
+                        psi.FileName = batPath;
+                        psi.WindowStyle = ProcessWindowStyle.Hidden;
+                        psi.CreateNoWindow = true;
+                        psi.UseShellExecute = true;
+                        Process.Start(psi);
+
+                        allowExit = true;
+                        if (trayIcon != null) trayIcon.Visible = false;
+                        Application.Exit();
+                    });
+                }
+                catch (Exception ex)
+                {
+                    updateInProgress = false;
+                    SafeUi(delegate
+                    {
+                        lblFooterStatus.Text = "Update fehlgeschlagen";
+                        MessageBox.Show(
+                            "Das Update konnte nicht geladen werden:\n" + ex.Message,
+                            "Spotify Lite - Update Fehler",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Error);
+                    });
+                }
+            });
         }
 
         private void ToggleVisibility()

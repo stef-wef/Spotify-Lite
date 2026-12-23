@@ -23,6 +23,7 @@ Direkter Download (fertiges Komplettpaket, ohne Admin-Rechte):
 - **Playlists, Lieblingssongs, Zuletzt & Suche:** Echte abgerundete Cover-Thumbnails + persistente **Letzte Suchanfragen**
 - **Flackerfreie Custom-UI:** Doppelt gepufferte Track-Liste, eigene dünne dunkle Scrollbar, interaktiver Seek-Balken, Shuffle & **`∞ Autoplay`** (reiht 5 ähnliche Songs automatisch ein)
 - **Unsichtbare Audio-Engine:** Kein offenes Terminal-Fenster nötig; per-App WASAPI-Lautstärkeregler (verändert nur Spotify, nicht Spiel oder Discord)
+- **GitHub Auto-Updater (v1.1.0):** Prüft beim Start automatisch (und jederzeit im Tray-Menü) auf neue Versionen und aktualisiert sich auf Wunsch selbst — Login, Playlists und Suchverlauf bleiben erhalten
 - **Single-Instance & Kontowechsel:** Doppelklick auf die Verknüpfung holt das laufende Overlay nach vorne; Kontowechsel bequem über das Tray-Menü
 
 ## Steuerung & Hotkeys
@@ -59,3 +60,11 @@ LIESMICH.txt                    Kurzanleitung (Deutsch)
 ## Hinweis / Danksagung
 
 Das Audio-Streaming im Hintergrund basiert auf dem Open-Source-Projekt [`spotify_player`](https://github.com/aome510/spotify-player) (MIT-Lizenz).
+
+## Neue Version veröffentlichen (Auto-Update für alle)
+
+1. `AppVersion` in `src/Overlay.cs` erhöhen (z. B. `1.2.0`) und mit `build.bat` kompilieren
+2. `release/Spotify_Lite_fuer_Freunde.zip` aktualisieren
+3. `version.json` anpassen (`version` + `notes`) und nach GitHub pushen
+4. Alle installierten Clients erkennen das Update beim nächsten Start automatisch!
+
