@@ -10,6 +10,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -5763,6 +5764,8 @@ namespace SpotifyOverlay
 
         private string ApiRequest(string method, string url, string jsonBody)
         {
+            string direct = jsonBody == null ? AskEngine(method, url) : null;
+            if (direct != null) return direct;
             try
             {
                 return ApiRequestInternal(method, url, jsonBody, true);
@@ -5867,7 +5870,8 @@ namespace SpotifyOverlay
                     if (code == 429)
                     {
                         string ra = errResp.Headers["Retry-After"];
-                        if (!int.TryParse(ra, out retryAfterSecs) || retryAfterSecs < 2) retryAfterSecs = 5;
+                        if (!int.TryParse(ra, out retryAfterSecs)) retryAfterSecs = 3;
+                        retryAfterSecs = Math.Max(1, retryAfterSecs);
                         rateLimitUntilUtc = DateTime.UtcNow.AddSeconds(retryAfterSecs);
                     }
                 }
@@ -5908,6 +5912,7 @@ namespace SpotifyOverlay
             {
                 lock (deviceLock)
                 {
+                    if (EngineAnswers && !string.IsNullOrEmpty(cachedSpotifyLiteDeviceId)) return cachedSpotifyLiteDeviceId;
                     if (!string.IsNullOrEmpty(cachedSpotifyLiteDeviceId)
                         && (DateTime.UtcNow - lastDeviceQueryUtc).TotalSeconds < 12
                         && (!transferIfInactive || cachedSpotifyLiteActive))
@@ -6238,6 +6243,47 @@ namespace SpotifyOverlay
         private volatile bool controlPending = false;
         private DateTime manualSkipUtc = DateTime.MinValue;
 
+        // A click shows at once. Until Spotify confirms it, answers with the state before are ignored.
+        private string clickedUri = "";                              // UI thread
+        private DateTime clickedUntilUtc = DateTime.MinValue;
+        private volatile bool pressedPlay = false;
+        private DateTime pressedUntilUtc = DateTime.MinValue;
+        private int pressGen = 0;
+        private readonly object pressLock = new object();
+
+        private void ShowPlaying(bool playing)
+        {
+            if (!playing && isPlaying) lastProgressMs += (int)(DateTime.UtcNow - lastProgressUtc).TotalMilliseconds;
+            lastProgressUtc = DateTime.UtcNow;
+            isPlaying = playing;
+            btnPlay.Glyph = playing ? "⏸" : "▶";
+            btnPlay.Invalidate();
+            if (isExpanded) trackList.SetPlaybackState(currentTrackUri, playing);
+        }
+
+        private void ShowClickedSong(MediaItem item)
+        {
+            if (string.IsNullOrEmpty(item.Uri)) return;
+            clickedUri = item.Uri;
+            clickedUntilUtc = DateTime.UtcNow.AddSeconds(20); // shortened as soon as the start is through
+            pressedUntilUtc = DateTime.MinValue;
+            lock (autoplayLock) { userQueued.Remove(item.Uri); }
+            currentTrackUri = item.Uri;
+            lastProgressMs = 0;
+            if (!string.IsNullOrEmpty(item.Title)) lblTrack.Text = item.Title;
+            if (!string.IsNullOrEmpty(item.Subtitle)) lblArtist.Text = item.Subtitle;
+            lblTimeCur.Text = FormatMs(0);
+            SetProgress(0f);
+            ShowPlaying(true);
+        }
+
+        private void ForgetClickedSong()
+        {
+            clickedUri = "";
+            clickedUntilUtc = DateTime.MinValue;
+            PollNowPlayingAsync();
+        }
+
         private void ApiControlAsync(string method, string url, byte fallbackKey)
         {
             // Spotify is holding back requests and one press is already waiting: do not pile up more of them
@@ -6252,12 +6298,25 @@ namespace SpotifyOverlay
             if (method == "POST") StopAppRepeat(); // skipped by hand
             if (method == "POST") skippedBackUtc = url.EndsWith("/previous", StringComparison.Ordinal) ? DateTime.UtcNow : DateTime.MinValue;
             string uriBefore = currentTrackUri;
-            bool playingBefore = isPlaying;
+            bool isPlay = url.IndexOf("/player/play", StringComparison.OrdinalIgnoreCase) >= 0;
+            int press = method == "PUT" ? ++pressGen : 0;
+            if (method == "PUT")
+            {
+                pressedPlay = isPlay;
+                pressedUntilUtc = DateTime.UtcNow.AddSeconds(20);
+                if (currentTrackUri != "") ShowPlaying(isPlay);
+            }
             Task.Run(delegate
             {
+                bool locked = false;
                 try
                 {
-                    bool isPlay = url.IndexOf("/player/play", StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (method == "POST") WaitForQuickStart();
+                    else
+                    {
+                        System.Threading.Monitor.Enter(pressLock, ref locked);
+                        if (press != pressGen) return; // pressed again meanwhile, only the last press counts
+                    }
                     string devId = isPlay ? GetStartDeviceId() : GetControlDeviceId();
                     string targetUrl = AppendQueryParam(url, "device_id", devId);
                     if (method == "POST")
@@ -6296,12 +6355,18 @@ namespace SpotifyOverlay
 
                     // Spotify reports the change a little late: ask again soon instead of showing the old song for seconds
                     controlPending = false;
+                    if (locked)
+                    {
+                        if (press == pressGen) pressedUntilUtc = DateTime.UtcNow.AddSeconds(2);
+                        locked = false;
+                        System.Threading.Monitor.Exit(pressLock);
+                    }
                     if (skippedBackUtc != DateTime.MinValue) skippedBackUtc = DateTime.UtcNow;
                     int[] waits = new int[] { 220, 450, 700, 1000 };
                     for (int i = 0; i < waits.Length; i++)
                     {
                         System.Threading.Thread.Sleep(waits[i]);
-                        if (currentTrackUri != uriBefore || isPlaying != playingBefore) break;
+                        if (method == "POST" ? currentTrackUri != uriBefore : pressedUntilUtc == DateTime.MinValue) break;
                         SafeUi(delegate { PollNowPlayingAsync(); });
                     }
                 }
@@ -6311,8 +6376,14 @@ namespace SpotifyOverlay
                     // Soloist does not listen to media keys, they would only reach other programs
                     if (useSoloist) SafeUi(delegate { ShowStatus("Spotify antwortet gerade nicht"); });
                     else SendMediaKey(fallbackKey);
+                    if (press != 0 && press == pressGen) pressedUntilUtc = DateTime.MinValue;
+                    SafeUi(delegate { PollNowPlayingAsync(); });
                 }
-                finally { controlPending = false; }
+                finally
+                {
+                    if (locked) System.Threading.Monitor.Exit(pressLock);
+                    controlPending = false;
+                }
             });
         }
 
@@ -6378,7 +6449,7 @@ namespace SpotifyOverlay
         }
 
         // Waits out a rate limit, unless something newer was started meanwhile (false)
-        private bool StartPlayback(string url, string body, int gen)
+        private bool StartPlayback(string url, string body, int gen, MediaItem item = null)
         {
             for (int attempt = 1; ; attempt++)
             {
@@ -6393,10 +6464,59 @@ namespace SpotifyOverlay
                     int code;
                     ReadWebExceptionDetails(wex, out code);
                     double waitMs = (rateLimitUntilUtc - DateTime.UtcNow).TotalMilliseconds;
-                    if (code != 429 || waitMs > 15000 || attempt == 3) throw;
+                    if (code == 429 && item != null && gen == autoplayGeneration && QuickStart(item, url, body, gen)) return true;
+                    if (code != 429 || waitMs > 15000 || attempt == 5) throw;
                     System.Threading.Thread.Sleep((int)Math.Max(0, waitMs) + 300);
                 }
             }
+        }
+
+        // Spotify is holding back Web API requests. Soloist can start a single song without them, so the music begins at
+        // once; its playlist or album follows as soon as Spotify answers again.
+        private volatile int quickGen = -1;
+
+        private void WaitForQuickStart()
+        {
+            for (int i = 0; i < 60 && quickGen == autoplayGeneration; i++) System.Threading.Thread.Sleep(200);
+        }
+
+        private bool QuickStart(MediaItem item, string url, string body, int gen)
+        {
+            SoloistLink l = engineLink;
+            if (!EngineAnswers || string.IsNullOrEmpty(item.Uri) || !item.Uri.StartsWith("spotify:track:", StringComparison.Ordinal)) return false;
+            if (url.IndexOf("device_id=" + Uri.EscapeDataString(cachedSpotifyLiteDeviceId), StringComparison.Ordinal) < 0) return false;
+            if (!l.Command("play", "uri", item.Uri)) return false;
+            DebugLog("Started directly while Spotify holds back requests, the list follows.");
+            if (string.IsNullOrEmpty(item.ContextUri)) return true;
+            quickGen = gen;
+            Task.Run(delegate
+            {
+                try
+                {
+                    System.Threading.Thread.Sleep(1200);
+                    string song = l.SongUri; // can be another edition of the same song
+                    for (int tries = 0; tries < 6; )
+                    {
+                        double waitMs = (rateLimitUntilUtc - DateTime.UtcNow).TotalMilliseconds;
+                        if (waitMs > 0) System.Threading.Thread.Sleep((int)waitMs + 200);
+                        if (gen != autoplayGeneration || !l.Active || l.SongUri != song) return;
+                        if (!l.Playing) { System.Threading.Thread.Sleep(400); continue; } // continuing would undo the pause
+                        Dictionary<string, object> full = NewSerializer().Deserialize<Dictionary<string, object>>(body);
+                        full["position_ms"] = l.PositionMs + 120;
+                        tries++;
+                        try { ApiRequest("PUT", url, NewSerializer().Serialize(full)); return; }
+                        catch (WebException wex)
+                        {
+                            int code;
+                            ReadWebExceptionDetails(wex, out code);
+                            if (code != 429) return;
+                        }
+                    }
+                }
+                catch (Exception ex) { DebugLog("List after a direct start: " + ex.Message); }
+                finally { if (quickGen == gen) quickGen = -1; }
+            });
+            return true;
         }
 
         private void PlayTrackAsync(MediaItem item)
@@ -6406,8 +6526,10 @@ namespace SpotifyOverlay
             int playGen = ++autoplayGeneration; // a newer click makes this start obsolete
             if (item.Uri != repeatUri) StopAppRepeat();
             lock (autoplayLock) { pendingAutoplay.Clear(); pendingAutoplaySeed = ""; }
+            ShowClickedSong(item);
             Task.Run(delegate
             {
+                bool through = false;
                 try
                 {
                     JavaScriptSerializer ser = new JavaScriptSerializer();
@@ -6437,7 +6559,7 @@ namespace SpotifyOverlay
                     bool started = false;
                     try
                     {
-                        started = StartPlayback(playUrl, primaryBody, playGen);
+                        started = (DateTime.UtcNow < rateLimitUntilUtc && QuickStart(item, playUrl, primaryBody, playGen)) || StartPlayback(playUrl, primaryBody, playGen, item);
                     }
                     catch (WebException wex)
                     {
@@ -6475,6 +6597,7 @@ namespace SpotifyOverlay
                     }
 
                     if (!started) return; // something newer was started
+                    through = true;
                     if (!isMuted && volSlider.Value > 0.01f)
                     {
                         AudioMixerHelper.SetAppVolume(EngineProcess, volSlider.Value);
@@ -6490,9 +6613,7 @@ namespace SpotifyOverlay
                     SafeUi(delegate
                     {
                         if (playGen != autoplayGeneration) return;
-                        if (!string.IsNullOrEmpty(item.Uri)) currentTrackUri = item.Uri;
-                        isPlaying = true;
-                        trackList.SetPlaybackState(currentTrackUri, isPlaying);
+                        if (clickedUri != "") clickedUntilUtc = DateTime.UtcNow.AddSeconds(3);
                         lblFooterStatus.Text = (isAutoplay && item.IsFromSearchOrLoose)
                             ? "Lade ähnliche Songs..."
                             : ReadyText();
@@ -6525,6 +6646,10 @@ namespace SpotifyOverlay
                 {
                     DebugLog("PlayTrackAsync exception: " + ex.Message);
                     SafeUi(delegate { lblFooterStatus.Text = "Fehler beim Starten — siehe Debug-Log"; });
+                }
+                finally
+                {
+                    if (!through) SafeUi(delegate { if (playGen == autoplayGeneration) ForgetClickedSong(); });
                 }
             });
         }
@@ -7007,7 +7132,10 @@ namespace SpotifyOverlay
 
             CheckAccountTierAsync();
 
-            if (pollInFlight || DateTime.UtcNow < rateLimitUntilUtc) return;
+            KeepEngineLink();
+            bool direct = EngineAnswers;
+            if (pollInFlight) { pollAgain |= direct; return; }
+            if (!direct && DateTime.UtcNow < rateLimitUntilUtc) return;
             pollInFlight = true;
             int account = accountGeneration;
 
@@ -7023,7 +7151,7 @@ namespace SpotifyOverlay
                         lock (deviceLock) { cachedSpotifyLiteActive = false; }
                         SafeUi(delegate
                         {
-                            if (!isPlaying) return;
+                            if (!isPlaying || DateTime.UtcNow < clickedUntilUtc || DateTime.UtcNow < pressedUntilUtc) return;
                             isPlaying = false;
                             btnPlay.Glyph = "▶";
                             btnPlay.Invalidate();
@@ -7179,6 +7307,19 @@ namespace SpotifyOverlay
                             if (loadedArt != null) { loadedArt.Dispose(); lastArtUrl = ""; }
                             return;
                         }
+                        // Spotify reports a click a little late: do not jump back to the state before it
+                        if (uri == clickedUri) clickedUri = "";
+                        if (clickedUri != "" && DateTime.UtcNow < clickedUntilUtc)
+                        {
+                            if (loadedArt != null) { loadedArt.Dispose(); lastArtUrl = ""; }
+                            return;
+                        }
+                        clickedUri = "";
+                        if (DateTime.UtcNow < pressedUntilUtc)
+                        {
+                            if (playing == pressedPlay) pressedUntilUtc = DateTime.MinValue;
+                            else playing = pressedPlay;
+                        }
                         bool songChanged = uri != currentTrackUri;
                         bool songEnded = SongLeftMs() < 2500;
                         string uriBefore = currentTrackUri;
@@ -7240,12 +7381,23 @@ namespace SpotifyOverlay
                         }
                     });
 
-                    if (!string.IsNullOrEmpty(uri) && uri != likeCheckedUri) RefreshLikedState(uri);
+                    pollInFlight = false; // the heart comes from the Web API and may take a while
+                    if (!string.IsNullOrEmpty(uri) && uri != likeCheckedUri && !likeCheckRunning && DateTime.UtcNow >= rateLimitUntilUtc)
+                    {
+                        likeCheckRunning = true;
+                        try { RefreshLikedState(uri); }
+                        finally { likeCheckRunning = false; }
+                    }
                 }
                 catch { }
                 finally
                 {
                     pollInFlight = false;
+                    if (pollAgain)
+                    {
+                        pollAgain = false;
+                        SafeUi(delegate { PollNowPlayingAsync(); });
+                    }
                 }
             });
         }
@@ -7482,7 +7634,7 @@ namespace SpotifyOverlay
                     int code;
                     ReadWebExceptionDetails(wex, out code);
                     double waitMs = (rateLimitUntilUtc - DateTime.UtcNow).TotalMilliseconds;
-                    if (code != 429 || waitMs > 15000 || attempt == 3) throw;
+                    if (code != 429 || waitMs > 15000 || attempt == 5) throw;
                     System.Threading.Thread.Sleep((int)Math.Max(0, waitMs) + 300);
                 }
             }
@@ -7918,7 +8070,7 @@ namespace SpotifyOverlay
                 {
                     // Spotify lists a newly queued song only after a moment
                     double sinceAddMs = (DateTime.UtcNow - lastQueueAddUtc).TotalMilliseconds;
-                    if (sinceAddMs < 2000) System.Threading.Thread.Sleep(2000 - (int)Math.Max(0, sinceAddMs));
+                    if (sinceAddMs < 2000 && !EngineAnswers) System.Threading.Thread.Sleep(2000 - (int)Math.Max(0, sinceAddMs));
                     string json = ApiRequestPatient("GET", "https://api.spotify.com/v1/me/player/queue", null);
                     Dictionary<string, object> root = json == "" ? null : NewSerializer().Deserialize<Dictionary<string, object>>(json);
                     IList queue = root != null && root.ContainsKey("queue") ? root["queue"] as IList : null;
@@ -8134,7 +8286,7 @@ namespace SpotifyOverlay
                 if (before < queue.Count && queue[before] == next) return before;
             }
             ApiRequestPatient("POST", AppendQueryParam("https://api.spotify.com/v1/me/player/queue?uri=" + Uri.EscapeDataString(next), "device_id", GetControlDeviceId()), null);
-            System.Threading.Thread.Sleep(1300); // Spotify lists it only after a moment
+            System.Threading.Thread.Sleep(EngineAnswers ? 250 : 1300); // Spotify lists it only after a moment
             return Math.Max(0, ReadQueueUris(out running).IndexOf(next));
         }
 
@@ -8202,7 +8354,10 @@ namespace SpotifyOverlay
 
         private List<string> ReadQueueUris(out string running)
         {
-            List<string> uris = new List<string>();
+            running = "";
+            List<string> uris = EngineAnswers ? engineLink.QueueUris(out running) : null;
+            if (uris != null) return uris;
+            uris = new List<string>();
             string json = ApiRequestPatient("GET", "https://api.spotify.com/v1/me/player/queue", null);
             Dictionary<string, object> root = string.IsNullOrEmpty(json) ? null : NewSerializer().Deserialize<Dictionary<string, object>>(json);
             running = root != null && root.ContainsKey("currently_playing") ? SafeStr(root["currently_playing"] as Dictionary<string, object>, "uri") : "";
@@ -9962,7 +10117,72 @@ namespace SpotifyOverlay
         private string SoloistArgs()
         {
             return "--device-name \"" + SoloistDevice + "\" " + SoloistFolders() + " --cache-dir \"" + Path.Combine(soloistDir, "cache")
-                + "\" --cache-size 300 --initial-volume 80 --volume-normalization " + (IsNormalizationOn() ? "normal" : "off");
+                + "\" --ws 127.0.0.1:0 --cache-size 300 --initial-volume 80 --volume-normalization " + (IsNormalizationOn() ? "normal" : "off");
+        }
+
+        // --- Direct line to the running Soloist ---
+        // Commands and the current song do not take the way over the Web API, which Spotify holds back for seconds at
+        // times. Without the line (standard engine, music on another device) everything goes over the Web API.
+        private volatile SoloistLink engineLink = null;
+        private volatile bool pollAgain = false;
+        private volatile bool likeCheckRunning = false;
+        private volatile bool linkNews = false;
+
+        private static string SoloistPortFile { get { return Path.Combine(soloistDir, "data", "ws.port"); } }
+        private bool EngineAnswers { get { SoloistLink l = engineLink; return l != null && useSoloist && chosenDeviceId == "" && l.Active; } }
+
+        // UI thread
+        private void KeepEngineLink()
+        {
+            SoloistLink l = engineLink;
+            if (l != null && !useSoloist) { engineLink = null; l.Close(); }
+            if (l != null || !useSoloist) return;
+            engineLink = new SoloistLink(SoloistPortFile, delegate
+            {
+                if (linkNews) return; // one poll shows several changes
+                linkNews = true;
+                SafeUi(delegate { linkNews = false; PollNowPlayingAsync(); });
+            }, DebugLog);
+        }
+
+        // The answer of the player on this PC, or null when the Web API has to do it
+        private string AskEngine(string method, string url)
+        {
+            const string player = "https://api.spotify.com/v1/me/player";
+            if (!url.StartsWith(player, StringComparison.Ordinal) || !EngineAnswers) return null;
+            SoloistLink l = engineLink;
+            string rest = url.Substring(player.Length);
+            int q = rest.IndexOf('?');
+            string path = q < 0 ? rest : rest.Substring(0, q);
+            Dictionary<string, string> args = new Dictionary<string, string>();
+            foreach (string part in (q < 0 ? "" : rest.Substring(q + 1)).Split('&'))
+            {
+                int eq = part.IndexOf('=');
+                if (eq > 0) args[part.Substring(0, eq)] = Uri.UnescapeDataString(part.Substring(eq + 1));
+            }
+            string own = cachedSpotifyLiteDeviceId;
+            if (args.ContainsKey("device_id") && args["device_id"] != own) return null;
+            if (method == "GET") return path == "" ? l.PlayerJson(SoloistDevice, own) : (path == "/queue" ? l.QueueJson() : null);
+            bool done = false;
+            switch (path)
+            {
+                case "/play": done = l.Command("play", null, null); break;
+                case "/pause": done = l.Command("pause", null, null); break;
+                case "/next": done = l.Command("skip_next", null, null); break;
+                case "/previous": done = l.Command("skip_prev", null, null); break;
+                case "/seek": done = l.Command("seek", "position_ms", int.Parse(args["position_ms"])); break;
+                case "/shuffle": done = l.Command("set_shuffle", "enabled", args["state"] == "true"); break;
+                case "/repeat":
+                    bool song = args["state"] == "track";
+                    done = song
+                        ? l.Command("set_repeat_context", "enabled", false) && l.Command("set_repeat_track", "enabled", true)
+                        : l.Command("set_repeat_track", "enabled", false) && l.Command("set_repeat_context", "enabled", args["state"] == "context");
+                    break;
+                case "/queue":
+                    done = args["uri"].StartsWith("spotify:track:", StringComparison.Ordinal) && l.Command("add_to_queue", "uri", args["uri"]);
+                    break;
+            }
+            return done ? "" : null;
         }
 
         private Process StartSoloist(string args)
@@ -10400,7 +10620,11 @@ namespace SpotifyOverlay
                 }
                 string cliArgs = soloist ? SoloistArgs() : GetBackendCliArgs();
                 Process startedProc;
-                if (soloist) startedProc = StartSoloist(cliArgs);
+                if (soloist)
+                {
+                    try { File.Delete(SoloistPortFile); } catch { } // left over when the last run was ended hard
+                    startedProc = StartSoloist(cliArgs);
+                }
                 else
                 {
                     ProcessStartInfo psi = new ProcessStartInfo();
@@ -10515,6 +10739,7 @@ namespace SpotifyOverlay
             if (disposing)
             {
                 if (pollTimer != null) { pollTimer.Stop(); pollTimer.Dispose(); pollTimer = null; }
+                if (engineLink != null) engineLink.Close();
                 if (trayIcon != null) { trayIcon.Visible = false; trayIcon.Dispose(); trayIcon = null; }
                 fadeTimer.Dispose();
             if (miniTimer != null) miniTimer.Dispose();
@@ -10536,6 +10761,361 @@ namespace SpotifyOverlay
                 if (fontFooter != null) fontFooter.Dispose();
             }
             base.Dispose(disposing);
+        }
+    }
+
+    // --- WebSocket of a Soloist on this PC ---
+    // Speaks the documented messages and hands the state on in the shape of the Web API, so the rest of the app does
+    // not have to know where an answer comes from. Soloist listens on 127.0.0.1 only, on a port that Windows picks.
+    internal sealed class SoloistLink
+    {
+        private readonly string portFile;
+        private readonly Action changed;
+        private readonly Action<string> log;
+        private readonly object stateLock = new object();
+        private readonly object commandLock = new object(); // one command at a time, its answer carries no number
+        private readonly System.Threading.AutoResetEvent answered = new System.Threading.AutoResetEvent(false);
+        private readonly System.Threading.AutoResetEvent listed = new System.Threading.AutoResetEvent(false);
+        private volatile ClientWebSocket socket;
+        private volatile bool closed = false;
+        private volatile bool active = false;
+        private volatile string refusal;
+        private Dictionary<string, object> state = new Dictionary<string, object>();
+        private Dictionary<string, object> queue;
+        private double clockMs = 0; // clock of this PC minus clock of Spotify
+
+        public SoloistLink(string portFile, Action changed, Action<string> log)
+        {
+            this.portFile = portFile;
+            this.changed = changed;
+            this.log = log;
+            System.Threading.Thread t = new System.Threading.Thread(Run, 256 * 1024);
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        // Music of this player is on, playing or paused, and its song is known
+        public bool Active { get { return active; } }
+        public bool Playing { get { lock (stateLock) return IsPlaying(); } }
+        public string SongUri { get { lock (stateLock) return Text(Part(state, "item"), "uri"); } }
+        public int PositionMs { get { lock (stateLock) return Position(); } }
+
+        public void Close()
+        {
+            closed = true;
+            active = false;
+            ClientWebSocket s = socket;
+            if (s != null) { try { s.Abort(); } catch { } }
+        }
+
+        private void Run()
+        {
+            int idle = 0;
+            while (!closed)
+            {
+                int port;
+                try
+                {
+                    if (File.Exists(portFile) && int.TryParse(File.ReadAllText(portFile).Trim(), out port))
+                    {
+                        idle = 0;
+                        Listen(port);
+                    }
+                }
+                catch (Exception ex) { if (socket != null && !closed) log("Direct line to Soloist: " + ex.GetBaseException().Message); }
+                bool was = active;
+                active = false;
+                ClientWebSocket s = socket;
+                socket = null;
+                if (s != null) s.Dispose();
+                lock (stateLock) { state = new Dictionary<string, object>(); queue = null; }
+                if (was && !closed) changed();
+                if (!closed) System.Threading.Thread.Sleep(idle++ < 30 ? 300 : 2000);
+            }
+        }
+
+        private void Listen(int port)
+        {
+            ClientWebSocket s = new ClientWebSocket();
+            s.Options.Proxy = null;
+            if (!s.ConnectAsync(new Uri("ws://127.0.0.1:" + port), System.Threading.CancellationToken.None).Wait(4000)) { s.Abort(); throw new TimeoutException(); }
+            socket = s;
+            log("Direct line to Soloist is open.");
+            byte[] buffer = new byte[8192];
+            JavaScriptSerializer ser = new JavaScriptSerializer();
+            ser.MaxJsonLength = 8 * 1024 * 1024;
+            while (!closed)
+            {
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    WebSocketReceiveResult r;
+                    do
+                    {
+                        r = s.ReceiveAsync(new ArraySegment<byte>(buffer), System.Threading.CancellationToken.None).Result;
+                        if (r.MessageType == WebSocketMessageType.Close) return;
+                        ms.Write(buffer, 0, r.Count);
+                    }
+                    while (!r.EndOfMessage);
+                    Dictionary<string, object> m = null;
+                    try { m = ser.DeserializeObject(Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length)) as Dictionary<string, object>; }
+                    catch (ArgumentException) { }
+                    if (m != null) Take(m);
+                }
+            }
+        }
+
+        private void Take(Dictionary<string, object> m)
+        {
+            string type = Text(m, "type");
+            if (type == "command_result") { refusal = null; answered.Set(); return; }
+            if (type == "error") { refusal = Text(m, "message"); answered.Set(); return; }
+            if (type == "queue_changed")
+            {
+                lock (stateLock) queue = m;
+                listed.Set();
+                return;
+            }
+            lock (stateLock)
+            {
+                switch (type)
+                {
+                    case "playback_state": state = m; LearnClock(false); break;
+                    case "auth_state":
+                        if (!Flag(m, "logged_in")) state = new Dictionary<string, object>();
+                        else state["is_active"] = Flag(m, "is_active");
+                        break;
+                    case "device_changed": state["is_active"] = Flag(m, "is_active"); break;
+                    case "track_changed": state["item"] = Part(m, "item"); break;
+                    case "context_changed": state["context"] = Part(m, "context"); break;
+                    case "options_changed": state["options"] = Part(m, "options"); break;
+                    case "volume_changed": if (m.ContainsKey("volume")) state["volume"] = m["volume"]; break;
+                    case "position_sync": state["position"] = Part(m, "position"); LearnClock(true); break;
+                    case "playback_changed":
+                        // Stands still or runs on from here, until the exact position arrives
+                        int at = Position();
+                        state["status"] = Text(m, "status");
+                        Dictionary<string, object> here = new Dictionary<string, object>();
+                        here["position_ms"] = at;
+                        here["timestamp_ms"] = NowMs() - clockMs;
+                        here["speed"] = IsPlaying() ? 1.0 : 0.0;
+                        state["position"] = here;
+                        break;
+                    default: return;
+                }
+                string status = Text(state, "status");
+                active = Flag(state, "is_active") && (status == "playing" || status == "paused" || status == "buffering")
+                    && Name(Part(state, "item")) != "" && Text(Part(state, "item"), "uri") != "";
+            }
+            changed();
+        }
+
+        // true: done. false: Soloist refused or is not there, then the Web API has to try.
+        public bool Command(string command, string field, object value)
+        {
+            lock (commandLock)
+            {
+                if (!active) return false;
+                answered.Reset();
+                if (!Send(command, field, value)) return false;
+                if (!answered.WaitOne(1500)) return true; // taken over; sending it again could skip two songs
+                if (refusal == null) return true;
+                log("Soloist refused " + command + ": " + refusal);
+                return false;
+            }
+        }
+
+        private bool Send(string command, string field, object value)
+        {
+            try
+            {
+                Dictionary<string, object> m = new Dictionary<string, object>();
+                m["type"] = "command";
+                m["command"] = command;
+                if (field != null) m[field] = value;
+                byte[] data = Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(m));
+                return socket.SendAsync(new ArraySegment<byte>(data), WebSocketMessageType.Text, true, System.Threading.CancellationToken.None).Wait(1500);
+            }
+            catch (Exception ex)
+            {
+                log("Soloist, " + command + ": " + ex.GetBaseException().Message);
+                return false;
+            }
+        }
+
+        private IList Upcoming()
+        {
+            lock (commandLock)
+            {
+                if (!active) return null;
+                listed.Reset();
+                if (!Send("get_queue", "limit", 20) || !listed.WaitOne(1500)) return null;
+                lock (stateLock) return queue != null && queue.ContainsKey("upcoming") ? queue["upcoming"] as IList : null;
+            }
+        }
+
+        public List<string> QueueUris(out string running)
+        {
+            running = SongUri;
+            IList list = Upcoming();
+            if (list == null) return null;
+            List<string> uris = new List<string>();
+            foreach (object entry in list) uris.Add(Text(Part(entry as Dictionary<string, object>, "item"), "uri"));
+            return uris;
+        }
+
+        // Like GET /me/player/queue; null when Soloist does not know all the names
+        public string QueueJson()
+        {
+            IList list = Upcoming();
+            if (list == null) return null;
+            List<object> tracks = new List<object>();
+            foreach (object entry in list)
+            {
+                Dictionary<string, object> item = Part(entry as Dictionary<string, object>, "item");
+                if (Name(item) == "") return null;
+                tracks.Add(Track(item));
+            }
+            Dictionary<string, object> root = new Dictionary<string, object>();
+            lock (stateLock) root["currently_playing"] = Track(Part(state, "item"));
+            root["queue"] = tracks;
+            return new JavaScriptSerializer().Serialize(root);
+        }
+
+        // Like GET /me/player
+        public string PlayerJson(string deviceName, string deviceId)
+        {
+            Dictionary<string, object> root = new Dictionary<string, object>();
+            lock (stateLock)
+            {
+                if (!active) return null;
+                Dictionary<string, object> options = Part(state, "options");
+                Dictionary<string, object> context = Part(state, "context");
+                Dictionary<string, object> can = Part(state, "available_actions");
+                Dictionary<string, object> device = new Dictionary<string, object>();
+                device["name"] = deviceName;
+                device["id"] = deviceId;
+                if (state.ContainsKey("volume")) device["volume_percent"] = state["volume"];
+                root["device"] = device;
+                root["is_playing"] = IsPlaying();
+                root["shuffle_state"] = Flag(options, "shuffle");
+                root["repeat_state"] = Text(options, "repeat");
+                root["progress_ms"] = Position();
+                if (Text(context, "uri") != "")
+                {
+                    Dictionary<string, object> c = new Dictionary<string, object>();
+                    c["uri"] = Text(context, "uri");
+                    c["type"] = Text(context, "entity_type");
+                    root["context"] = c;
+                }
+                if (can != null && can.Count > 0)
+                {
+                    Dictionary<string, object> not = new Dictionary<string, object>();
+                    if (!can.ContainsKey("shuffle")) not["toggling_shuffle"] = true;
+                    if (!can.ContainsKey("set_repeat")) not["toggling_repeat_context"] = not["toggling_repeat_track"] = true;
+                    Dictionary<string, object> actions = new Dictionary<string, object>();
+                    actions["disallows"] = not;
+                    root["actions"] = actions;
+                }
+                root["item"] = Track(Part(state, "item"));
+            }
+            return new JavaScriptSerializer().Serialize(root);
+        }
+
+        private static readonly string[] CoverSizes = new string[] { "xlarge", "large", "default", "small" }; // as in the Web API
+
+        private static Dictionary<string, object> Track(Dictionary<string, object> entity)
+        {
+            Dictionary<string, object> about = Part(entity, "decorations");
+            Dictionary<string, object> track = new Dictionary<string, object>();
+            track["uri"] = Text(entity, "uri");
+            track["name"] = Name(entity);
+            Dictionary<string, object> playback = Part(about, "playback");
+            if (playback != null && playback.ContainsKey("duration_ms")) track["duration_ms"] = (int)Number(playback, "duration_ms");
+            List<object> artists = new List<object>();
+            IList creators = about != null && about.ContainsKey("creators") ? about["creators"] as IList : null;
+            for (int i = 0; creators != null && i < creators.Count; i++)
+            {
+                Dictionary<string, object> who = Part(creators[i] as Dictionary<string, object>, "entity");
+                if (Name(who) == "") continue;
+                Dictionary<string, object> artist = new Dictionary<string, object>();
+                artist["name"] = Name(who);
+                artist["uri"] = Text(who, "uri");
+                artists.Add(artist);
+            }
+            track["artists"] = artists;
+            Dictionary<string, object> parent = Part(Part(about, "parent"), "entity");
+            Dictionary<string, object> album = new Dictionary<string, object>();
+            album["uri"] = Text(parent, "uri");
+            album["name"] = Name(parent);
+            List<object> images = new List<object>();
+            Dictionary<string, object> look = Part(about, "visual_identity");
+            IList covers = look != null && look.ContainsKey("cover") ? look["cover"] as IList : null;
+            foreach (string size in CoverSizes)
+            {
+                for (int i = 0; covers != null && i < covers.Count; i++)
+                {
+                    Dictionary<string, object> cover = covers[i] as Dictionary<string, object>;
+                    if (Text(cover, "size") != size) continue;
+                    Dictionary<string, object> image = new Dictionary<string, object>();
+                    image["url"] = Text(cover, "url").Replace("spotify:image:", "https://i.scdn.co/image/");
+                    images.Add(image);
+                }
+            }
+            album["images"] = images;
+            track["album"] = album;
+            return track;
+        }
+
+        // --- State, everything below is called with stateLock held or on messages of its own ---
+        private bool IsPlaying()
+        {
+            string status = Text(state, "status");
+            return status == "playing" || status == "buffering";
+        }
+
+        private int Position()
+        {
+            Dictionary<string, object> p = Part(state, "position");
+            double at = Number(p, "position_ms");
+            if (Number(p, "timestamp_ms") > 0) at += Math.Max(0, NowMs() - clockMs - Number(p, "timestamp_ms")) * Number(p, "speed");
+            double length = Number(Part(Part(Part(state, "item"), "decorations"), "playback"), "duration_ms");
+            return (int)Math.Max(0, length > 0 ? Math.Min(length, at) : Math.Min(at, int.MaxValue));
+        }
+
+        // live: the message was sent at the very moment it describes, so it shows how far the clock of this PC is off
+        private void LearnClock(bool live)
+        {
+            double stamp = Number(Part(state, "position"), "timestamp_ms");
+            if (stamp <= 0) return;
+            double off = NowMs() - stamp;
+            if (live ? Math.Abs(off - clockMs) < 600000 : off < clockMs) clockMs = off;
+        }
+
+        private static double NowMs() { return (DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds; }
+        private static string Name(Dictionary<string, object> entity) { return Text(Part(Part(entity, "decorations"), "identity"), "name"); }
+
+        private static Dictionary<string, object> Part(Dictionary<string, object> d, string key)
+        {
+            object v;
+            return d != null && d.TryGetValue(key, out v) ? v as Dictionary<string, object> : null;
+        }
+
+        private static string Text(Dictionary<string, object> d, string key)
+        {
+            object v;
+            return d != null && d.TryGetValue(key, out v) && v != null ? v.ToString() : "";
+        }
+
+        private static bool Flag(Dictionary<string, object> d, string key)
+        {
+            object v;
+            return d != null && d.TryGetValue(key, out v) && v is bool && (bool)v;
+        }
+
+        private static double Number(Dictionary<string, object> d, string key)
+        {
+            object v;
+            return d != null && d.TryGetValue(key, out v) && v != null && !(v is string) ? Convert.ToDouble(v) : 0;
         }
     }
 
