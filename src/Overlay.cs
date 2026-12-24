@@ -3313,6 +3313,13 @@ namespace SpotifyOverlay
                 using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                 using (StreamReader sr = new StreamReader(fs, Encoding.UTF8))
                 {
+                    // Only the end of the file: the engine log grows all day and is looked at every few seconds
+                    long window = maxLines * 2048L;
+                    if (fs.Length > window)
+                    {
+                        fs.Seek(-window, SeekOrigin.End);
+                        sr.ReadLine(); // most likely cut in half
+                    }
                     Queue<string> q = new Queue<string>();
                     string line;
                     while ((line = sr.ReadLine()) != null)
@@ -3901,9 +3908,25 @@ namespace SpotifyOverlay
         {
             try
             {
-                if (this.Visible && !resizing) SaveSettings();
+                if (this.Visible && !resizing && !beingDragged) SaveSettings();
             }
             catch { }
+        }
+
+        // While the window is dragged, only the final place is written to the file
+        private bool beingDragged = false;
+
+        protected override void OnResizeBegin(EventArgs e)
+        {
+            beingDragged = true;
+            base.OnResizeBegin(e);
+        }
+
+        protected override void OnResizeEnd(EventArgs e)
+        {
+            base.OnResizeEnd(e);
+            beingDragged = false;
+            SaveWindowPosition();
         }
 
         private void SaveSettings()
