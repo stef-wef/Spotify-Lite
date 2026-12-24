@@ -120,6 +120,29 @@ namespace SpotifyOverlay
             return p;
         }
 
+        // WebClient would wait up to 100 seconds for a server that does not answer
+        public static byte[] DownloadBytes(string url)
+        {
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.Timeout = 8000;
+            req.ReadWriteTimeout = 8000;
+            try
+            {
+                using (WebResponse resp = req.GetResponse())
+                using (Stream st = resp.GetResponseStream())
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    st.CopyTo(ms);
+                    return ms.ToArray();
+                }
+            }
+            catch (WebException wex)
+            {
+                if (wex.Response != null) wex.Response.Close(); // otherwise the connection stays taken
+                throw;
+            }
+        }
+
         public static Color Mix(Color a, Color b, float t)
         {
             if (t < 0f) t = 0f;
@@ -1627,14 +1650,17 @@ namespace SpotifyOverlay
         private readonly Pen penGlyphMuted;
         private Pen penGlyphActive;
 
-        // Bounded async thumbnail cache (max 80 entries at 68x68 px, max 4 parallel downloads)
+        // Bounded async thumbnail cache (max 80 entries at 68x68 px, max 4 parallel downloads).
+        // The cache itself belongs to the UI thread: a picture must not be disposed while OnPaint draws it.
         private const int MaxThumbCache = 80;
-        private readonly object thumbLock = new object();
+        private const int MaxThumbWorkers = 4;
         private readonly Dictionary<string, Bitmap> thumbCache = new Dictionary<string, Bitmap>();
         private readonly LinkedList<string> thumbOrder = new LinkedList<string>();
+        private readonly object thumbLock = new object(); // guards the three below
         private readonly HashSet<string> thumbInFlight = new HashSet<string>();
-        private readonly System.Threading.SemaphoreSlim thumbSemaphore = new System.Threading.SemaphoreSlim(4);
-        private bool isDisposedFlag = false;
+        private readonly List<string> thumbQueue = new List<string>(); // newest last, loaded first: those rows are on the screen
+        private int thumbWorkers = 0;
+        private volatile bool isDisposedFlag = false;
 
         public ModernTrackList()
         {
@@ -1746,112 +1772,86 @@ namespace SpotifyOverlay
             Invalidate();
         }
 
-        private Bitmap GetOrRequestThumb(string url, int rowIndex)
+        private Bitmap GetOrRequestThumb(string url)
         {
             if (string.IsNullOrEmpty(url) || isDisposedFlag) return null;
+            Bitmap existing;
+            if (thumbCache.TryGetValue(url, out existing)) return existing;
 
             lock (thumbLock)
             {
-                Bitmap existing;
-                if (thumbCache.TryGetValue(url, out existing))
+                if (!thumbInFlight.Add(url)) return null;
+                thumbQueue.Add(url);
+                if (thumbQueue.Count > MaxThumbCache)
                 {
-                    return existing;
+                    // Scrolled past long ago; asked for again when the row comes back
+                    thumbInFlight.Remove(thumbQueue[0]);
+                    thumbQueue.RemoveAt(0);
                 }
-                if (thumbInFlight.Contains(url)) return null;
-                thumbInFlight.Add(url);
+                if (thumbWorkers >= MaxThumbWorkers) return null;
+                thumbWorkers++;
             }
+            Task.Run((Action)LoadThumbs);
+            return null;
+        }
 
-            Task.Run(delegate
+        // Background thread, ends when nothing is waiting any more
+        private void LoadThumbs()
+        {
+            while (true)
             {
-                bool acquired = false;
+                string url;
+                lock (thumbLock)
+                {
+                    if (isDisposedFlag || thumbQueue.Count == 0) { thumbWorkers--; return; }
+                    url = thumbQueue[thumbQueue.Count - 1];
+                    thumbQueue.RemoveAt(thumbQueue.Count - 1);
+                }
+
+                Bitmap thumb = null;
                 try
                 {
-                    thumbSemaphore.Wait();
-                    acquired = true;
-                    if (isDisposedFlag) return;
-
-                    Bitmap thumb = null;
-                    using (WebClient wc = new WebClient())
+                    using (MemoryStream ms = new MemoryStream(GdiHelpers.DownloadBytes(url)))
+                    using (Image raw = Image.FromStream(ms))
                     {
-                        byte[] data = wc.DownloadData(url);
-                        using (MemoryStream ms = new MemoryStream(data))
-                        using (Image raw = Image.FromStream(ms))
+                        thumb = new Bitmap(68, 68);
+                        using (Graphics g = Graphics.FromImage(thumb))
                         {
-                            thumb = new Bitmap(68, 68);
-                            using (Graphics g = Graphics.FromImage(thumb))
-                            {
-                                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                                g.SmoothingMode = SmoothingMode.AntiAlias;
-                                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                                g.DrawImage(raw, 0, 0, 68, 68);
-                            }
+                            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            g.SmoothingMode = SmoothingMode.AntiAlias;
+                            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                            g.DrawImage(raw, 0, 0, 68, 68);
                         }
                     }
-
-                    if (thumb != null)
-                    {
-                        List<Bitmap> toDispose = new List<Bitmap>();
-                        lock (thumbLock)
-                        {
-                            if (isDisposedFlag)
-                            {
-                                toDispose.Add(thumb);
-                            }
-                            else
-                            {
-                                if (thumbCache.ContainsKey(url))
-                                {
-                                    toDispose.Add(thumb);
-                                }
-                                else
-                                {
-                                    thumbCache[url] = thumb;
-                                    thumbOrder.AddLast(url);
-                                    while (thumbOrder.Count > MaxThumbCache)
-                                    {
-                                        string oldestKey = thumbOrder.First.Value;
-                                        thumbOrder.RemoveFirst();
-                                        Bitmap oldestBmp;
-                                        if (thumbCache.TryGetValue(oldestKey, out oldestBmp))
-                                        {
-                                            thumbCache.Remove(oldestKey);
-                                            if (oldestBmp != null) toDispose.Add(oldestBmp);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        for (int k = 0; k < toDispose.Count; k++) toDispose[k].Dispose();
-
-                        if (!isDisposedFlag && this.IsHandleCreated)
-                        {
-                            try
-                            {
-                                this.BeginInvoke((Action)delegate
-                                {
-                                    if (isDisposedFlag) return;
-                                    for (int r = 0; r < items.Count; r++)
-                                    {
-                                        if (items[r] != null && items[r].ImageUrl == url)
-                                        {
-                                            InvalidateRow(r);
-                                        }
-                                    }
-                                });
-                            }
-                            catch { }
-                        }
-                    }
+                    Bitmap done = thumb;
+                    this.BeginInvoke((Action)delegate { StoreThumb(url, done); });
                 }
-                catch { }
-                finally
+                catch
                 {
+                    if (thumb != null) thumb.Dispose();
                     lock (thumbLock) { thumbInFlight.Remove(url); }
-                    if (acquired) { try { thumbSemaphore.Release(); } catch { } }
                 }
-            });
+            }
+        }
 
-            return null;
+        // UI thread
+        private void StoreThumb(string url, Bitmap thumb)
+        {
+            lock (thumbLock) { thumbInFlight.Remove(url); }
+            if (isDisposedFlag || thumbCache.ContainsKey(url)) { thumb.Dispose(); return; }
+            thumbCache[url] = thumb;
+            thumbOrder.AddLast(url);
+            while (thumbOrder.Count > MaxThumbCache)
+            {
+                string oldest = thumbOrder.First.Value;
+                thumbOrder.RemoveFirst();
+                thumbCache[oldest].Dispose();
+                thumbCache.Remove(oldest);
+            }
+            for (int r = 0; r < items.Count; r++)
+            {
+                if (items[r] != null && items[r].ImageUrl == url) InvalidateRow(r);
+            }
         }
 
         private float TotalContentHeight
@@ -2305,7 +2305,7 @@ namespace SpotifyOverlay
                 float badgeSize = 34f * f;
                 RectangleF badgeRect = new RectangleF(10.5f * f + dx, rowTop + (ItemHeight - badgeSize) / 2f, badgeSize, badgeSize);
                 Bitmap thumb = (!item.IsRecentSearch && !string.IsNullOrEmpty(item.ImageUrl))
-                    ? GetOrRequestThumb(item.ImageUrl, i)
+                    ? GetOrRequestThumb(item.ImageUrl)
                     : null;
 
                 if (thumb != null)
@@ -2608,17 +2608,9 @@ namespace SpotifyOverlay
                 isDisposedFlag = true;
                 if (motionTimer != null) { StopMotion(); motionTimer.Dispose(); }
                 if (scrollTimer != null) { scrollTimer.Stop(); scrollTimer.Dispose(); scrollTimer = null; }
-                lock (thumbLock)
-                {
-                    foreach (KeyValuePair<string, Bitmap> kv in thumbCache)
-                    {
-                        if (kv.Value != null) kv.Value.Dispose();
-                    }
-                    thumbCache.Clear();
-                    thumbOrder.Clear();
-                    thumbInFlight.Clear();
-                }
-                thumbSemaphore.Dispose();
+                foreach (Bitmap thumb in thumbCache.Values) thumb.Dispose();
+                thumbCache.Clear();
+                thumbOrder.Clear();
                 fontTitle.Dispose();
                 fontSubtitle.Dispose();
                 fontDuration.Dispose();
@@ -7021,24 +7013,20 @@ namespace SpotifyOverlay
                     {
                         try
                         {
-                            using (WebClient wc = new WebClient())
+                            using (MemoryStream ms = new MemoryStream(GdiHelpers.DownloadBytes(artUrl)))
+                            using (Image raw = Image.FromStream(ms))
                             {
-                                byte[] data = wc.DownloadData(artUrl);
-                                using (MemoryStream ms = new MemoryStream(data))
-                                using (Image raw = Image.FromStream(ms))
+                                // Downscale cleanly to 96x96 (2x retina for 48px) -> tiny RAM + razor sharp
+                                Bitmap thumb = new Bitmap(96, 96);
+                                using (Graphics g = Graphics.FromImage(thumb))
                                 {
-                                    // Downscale cleanly to 96x96 (2x retina for 48px) -> tiny RAM + razor sharp
-                                    Bitmap thumb = new Bitmap(96, 96);
-                                    using (Graphics g = Graphics.FromImage(thumb))
-                                    {
-                                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                                        g.SmoothingMode = SmoothingMode.AntiAlias;
-                                        g.DrawImage(raw, 0, 0, 96, 96);
-                                    }
-                                    extractedAccent = GdiHelpers.ExtractAccentColor(thumb);
-                                    hasExtractedColor = true;
-                                    loadedArt = thumb;
+                                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                                    g.DrawImage(raw, 0, 0, 96, 96);
                                 }
+                                extractedAccent = GdiHelpers.ExtractAccentColor(thumb);
+                                hasExtractedColor = true;
+                                loadedArt = thumb;
                             }
                             lastArtUrl = artUrl;
                         }
