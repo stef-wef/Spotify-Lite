@@ -3550,7 +3550,7 @@ namespace SpotifyOverlay
         private string lastReportedBackendError = "";
         private readonly string debugLogPath;
         private const int MaxDebugLogBytes = 131072;
-        private const string AppVersion = "1.7.7";
+        private const string AppVersion = "1.7.8";
         private const string UpdateUrlPrefix = "https://github.com/stef-wef/Spotify-Lite/";
         private const string UpdateManifestUrl = "https://github.com/stef-wef/Spotify-Lite/raw/main/version.json";
         private const string TokenFileName = "d420a117a32841c2b3474932e49fb54b_token.json";
@@ -6200,12 +6200,12 @@ namespace SpotifyOverlay
 
         // Reads a paged Spotify list. onPage receives the raw entries and the running offset and
         // returns false to stop (e.g. because the user already opened another list).
-        private void ForEachPage(string url, int pageSize, int maxItems, Func<IList, int, bool> onPage, int start = 0)
+        private void ForEachPage(string url, int pageSize, int maxItems, Func<IList, int, bool> onPage, int start = 0, Func<bool> stillWanted = null)
         {
             for (int offset = start; offset < maxItems; offset += pageSize)
             {
                 string pageUrl = AppendQueryParam(AppendQueryParam(url, "limit", pageSize.ToString()), "offset", offset.ToString());
-                string json = ApiRequestPatient("GET", pageUrl, null);
+                string json = ApiRequestPatient("GET", pageUrl, null, stillWanted);
                 if (string.IsNullOrEmpty(json)) return;
                 Dictionary<string, object> root = NewSerializer().Deserialize<Dictionary<string, object>>(json);
                 if (root != null && !root.ContainsKey("items") && root.ContainsKey("tracks"))
@@ -6950,7 +6950,7 @@ namespace SpotifyOverlay
                     ReadWebExceptionDetails(wex, out code);
                     double waitMs = (rateLimitUntilUtc - DateTime.UtcNow).TotalMilliseconds;
                     if (code == 429 && item != null && gen == autoplayGeneration && QuickStart(item, url, body, gen)) return true;
-                    if (code != 429 || waitMs > 15000 || attempt == 5) throw;
+                    if (code != 429 || waitMs > LongestPauseMs || attempt == 5) throw;
                     System.Threading.Thread.Sleep((int)Math.Max(0, waitMs) + 300);
                 }
             }
@@ -7152,6 +7152,16 @@ namespace SpotifyOverlay
             showingRecentSearches = false;
             SetDrawerHeader(loadingHeader, showBack);
             trackList.ClearItems(loadingText);
+            Task.Run(delegate
+            {
+                // Say why nothing happens
+                System.Threading.Thread.Sleep(1500);
+                SafeUi(delegate
+                {
+                    if (gen == viewGeneration && listLoading && trackList.Items.Count == 0 && DateTime.UtcNow < rateLimitUntilUtc)
+                        trackList.ClearItems(Lang.T("Spotify bremst gerade, die Liste folgt gleich...", "Spotify is slowing us down, the list follows..."));
+                });
+            });
 
             Task.Run(delegate
             {
@@ -7194,7 +7204,7 @@ namespace SpotifyOverlay
                             });
                             if (next >= pageSize * 5) System.Threading.Thread.Sleep(100); // long list: no burst of requests
                             return gen == viewGeneration;
-                        });
+                        }, 0, delegate { return gen == viewGeneration; });
                     }
                     catch (Exception ex)
                     {
@@ -8098,6 +8108,9 @@ namespace SpotifyOverlay
             });
         }
 
+        // Spotify counts in windows of 30 seconds, so no pause is longer than that
+        private const int LongestPauseMs = 35000;
+
         // Like ApiRequest, but waits out short rate limits. A 429 was not executed, so repeating writes is safe too.
         private string ApiRequestPatient(string method, string url, string jsonBody, Func<bool> stillWanted = null)
         {
@@ -8114,7 +8127,9 @@ namespace SpotifyOverlay
                     int code;
                     ReadWebExceptionDetails(wex, out code);
                     double waitMs = (rateLimitUntilUtc - DateTime.UtcNow).TotalMilliseconds;
-                    if (code != 429 || waitMs > 15000 || attempt == 5) throw;
+                    // Player commands nobody can take back any more must not come too late
+                    bool late = method != "GET" && stillWanted == null && url.Contains("/me/player");
+                    if (code != 429 || waitMs > (late ? 15000 : LongestPauseMs) || attempt == 5) throw;
                     System.Threading.Thread.Sleep((int)Math.Max(0, waitMs) + 300);
                     if (stillWanted != null && !stillWanted()) return null;
                 }
@@ -9215,6 +9230,40 @@ namespace SpotifyOverlay
                 SafeUi(delegate { PollNowPlayingAsync(); });
             });
         }
+
+        // Waits until the normal Spotify app on this PC is in the list of devices and plays through it from then on
+        private void SwitchToSpotifyApp()
+        {
+            int gen = ++switchGen; // a device picked by hand meanwhile counts more
+            int account = accountGeneration;
+            ShowStatus(Lang.T("Warte auf die Spotify-App...", "Waiting for the Spotify app..."));
+            Task.Run(delegate
+            {
+                DateTime end = DateTime.UtcNow.AddSeconds(90);
+                while (gen == switchGen && account == accountGeneration && DateTime.UtcNow < end)
+                {
+                    try
+                    {
+                        List<PlayDevice> found = ReadDevices(ApiRequestPatient("GET", "https://api.spotify.com/v1/me/player/devices", null));
+                        PlayDevice app = found.Find(delegate(PlayDevice d) { return !d.ThisPc && d.Usable && string.Equals(d.Name, Environment.MachineName, StringComparison.OrdinalIgnoreCase); });
+                        if (app != null)
+                        {
+                            SafeUi(delegate
+                            {
+                                if (gen != switchGen || account != accountGeneration) return;
+                                knownDevices = found;
+                                SwitchDevice(app);
+                            });
+                            return;
+                        }
+                    }
+                    catch (Exception ex) { DebugLog("Waiting for the Spotify app: " + ex.Message); }
+                    System.Threading.Thread.Sleep(3000);
+                }
+                SafeUi(delegate { if (gen == switchGen && account == accountGeneration) ShowStatus(Lang.T("Spotify-App nicht gefunden, bitte Geräte-Symbol benutzen", "Spotify app not found, please use the device icon")); });
+            });
+        }
+
         // Device for starting music: the one picked in the device menu, otherwise always this PC.
         private string GetStartDeviceId()
         {
@@ -10924,8 +10973,7 @@ namespace SpotifyOverlay
         private const string SoloistKeyPage = "https://developer.spotify.com/dashboard/soloist";
         private const string SoloistTermsPage = "https://www.spotify.com/legal/end-user-agreement/";
         private const string SoloistDevice = "Spotify Lite (Soloist)";
-        // Not offered to everybody yet: only where it has been loaded before
-        private static bool OfferSoloist { get { return File.Exists(SoloistExe); } }
+
         private const int SoloistExpired = 10; // exit code, a build works for 90 days
         private static bool useSoloist = false;
         private static string soloistDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SpotifyLite", "soloist");
@@ -11341,14 +11389,9 @@ namespace SpotifyOverlay
                     if (useSoloist && !stopped) { active(); return; }
                     clear();
                     text(Lang.T("Spotify sperrt bei manchen Konten den eingebauten Player. Dann werden Songs ohne Ton übersprungen. So hörst du trotzdem Musik:", "Spotify blocks the built-in player for some accounts. Songs are then skipped without sound. This is how you hear music anyway:"), Top, 54, false);
-                    text(OfferSoloist ? Lang.T("Am einfachsten: die normale Spotify-App", "The easiest way: the normal Spotify app") : Lang.T("Benutze die normale Spotify-App", "Use the normal Spotify app"), Top + 60, 20, true);
-                    text(Lang.T("Sie spielt im Hintergrund, Spotify Lite steuert sie. Öffne sie und wähle danach unten im Widget beim Geräte-Symbol \"", "It plays in the background, Spotify Lite controls it. Open it, then click the device icon at the bottom of the widget and choose \"") + Environment.MachineName + "\".", Top + 81, 38, false);
-                    button(Lang.T("Spotify-App öffnen", "Open Spotify app"), Left, Top + 124, 190, true, delegate { OpenPage("spotify:"); });
-                    if (!OfferSoloist)
-                    {
-                        text(Lang.T("Danach laufen Play, Suche, Playlists und Warteschlange wie gewohnt über Spotify Lite.", "After that, play, search, playlists and queue work in Spotify Lite as usual."), Top + 176, 40, false);
-                        return;
-                    }
+                    text(Lang.T("Am einfachsten: die normale Spotify-App", "The easiest way: the normal Spotify app"), Top + 60, 20, true);
+                    text(Lang.T("Sie spielt im Hintergrund, Spotify Lite steuert sie. Sobald sie offen ist, schaltet Spotify Lite von selbst auf sie um.", "It plays in the background, Spotify Lite controls it. As soon as it is open, Spotify Lite switches to it by itself."), Top + 81, 38, false);
+                    button(Lang.T("Spotify-App öffnen", "Open Spotify app"), Left, Top + 124, 190, true, delegate { OpenPage("spotify:"); SwitchToSpotifyApp(); });
                     text(Lang.T("Sparsamer: Soloist, der kleine Player von Spotify", "Lighter: Soloist, the small player by Spotify"), Top + 176, 20, true);
                     text(SoloistReady ? Lang.T("Ist auf diesem PC schon eingerichtet.", "Already set up on this PC.") : Lang.T("Braucht einmal etwa fünf Minuten und einen kostenlosen Schlüssel von Spotify. Er wird direkt bei Spotify geladen (10 MB).", "Takes about five minutes once and a free key from Spotify. It is downloaded directly from Spotify (10 MB)."), Top + 197, 38, false);
                     if (SoloistReady) button(Lang.T("Einschalten", "Turn on"), Left, 316, 190, false, delegate { stopped = false; engineBusy = false; dlg.DialogResult = DialogResult.OK; UseSoloist(true); });
