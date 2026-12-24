@@ -349,9 +349,9 @@ namespace SpotifyOverlay
         private static readonly Tone buttonText = Pair(0xFFE6ECE8, 0xFF262C29);
         private static readonly Tone tabText = Pair(0xFFCCD4D0, 0xFF3E4642);
         private static readonly Tone textPrimary = Pair(0xFFF4F6F5, 0xFF141816);
-        private static readonly Tone textMuted = Pair(0xFF9CA4A0, 0xFF5C6460);
-        private static readonly Tone textMutedHover = Pair(0xFFB6BEBA, 0xFF48504C);
-        private static readonly Tone textDim = Pair(0xFF6E7672, 0xFF6C7470);
+        private static readonly Tone textMuted = Pair(0xFF9CA4A0, 0xFF4B534F);
+        private static readonly Tone textMutedHover = Pair(0xFFB6BEBA, 0xFF363D39);
+        private static readonly Tone textDim = Pair(0xFF6E7672, 0xFF565E5A);
         private static readonly Tone icon = Pair(0xFF7C8480, 0xFF78807C);
         private static readonly Tone track = Pair(0xFF2E3230, 0xFFD8DEDA);
         private static readonly Tone trackMini = Pair(0xFF3A3F3C, 0xFFD3D9D5);
@@ -1216,6 +1216,8 @@ namespace SpotifyOverlay
         public int FooterHeight;
         public Color Back;
         public Color Border;
+        public Color Glow;        // tint next to the header, runs out over GlowHeight; 0: none
+        public int GlowHeight;
         private Bitmap picture;
         private Bitmap frame;
         private IntPtr dc, dib, oldObject;
@@ -1298,6 +1300,7 @@ namespace SpotifyOverlay
             g.SmoothingMode = SmoothingMode.None;
             g.InterpolationMode = InterpolationMode.NearestNeighbor;
             g.PixelOffsetMode = PixelOffsetMode.Half;
+            DrawGlow(g, w, 1f);
             int row = GdiHelpers.S(52);
             int rowsEnd = h - FooterHeight;
             int rows = (rowsEnd - RowsTop + row - 1) / row;
@@ -1314,7 +1317,9 @@ namespace SpotifyOverlay
             }
             else
             {
-                DrawSlice(g, w, 0, 0, RowsTop, Appear(0), true);
+                float top = Appear(0);
+                DrawSlice(g, w, 0, 0, RowsTop, top, true);
+                if (top > 0f) DrawGlow(g, w, 1f - top); // under the veil it would be missing
                 DrawSlice(g, w, rowsEnd, (int)Math.Round(open) - FooterHeight, FooterHeight, edge, false);
             }
             g.ResetClip();
@@ -1322,6 +1327,16 @@ namespace SpotifyOverlay
             g.SmoothingMode = SmoothingMode.AntiAlias;
             using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(0.5f, shape.Y + 0.5f, w - 1f, shape.Height - 1f), radius))
             using (Pen p = new Pen(Border, 1f)) g.DrawPath(p, path);
+        }
+
+        private void DrawGlow(Graphics g, int w, float strength)
+        {
+            int alpha = (int)(Glow.A * strength);
+            if (GlowHeight < 1 || alpha < 1) return;
+            using (LinearGradientBrush b = new LinearGradientBrush(new Rectangle(0, -1, 1, GlowHeight + 1), Color.FromArgb(alpha, Glow), Color.FromArgb(0, Glow), LinearGradientMode.Vertical))
+            {
+                g.FillRectangle(b, 0, 0, w, GlowHeight);
+            }
         }
 
         // Opening: each slice, counted from the header, starts a little later. Closing: all of them fade together.
@@ -3961,6 +3976,14 @@ namespace SpotifyOverlay
             }
         }
 
+        private const int LightGlow = 150;
+        private const int LightGlowEdge = 72; // where the header ends and the drawer begins
+
+        private Rectangle DrawerGlowArea()
+        {
+            return !Theme.Light || drawerUp ? Rectangle.Empty : new Rectangle(0, 0, drawerPanel.Width, S(76));
+        }
+
         private void BuildHeader()
         {
             headerPanel = new BufferedPanel();
@@ -3970,12 +3993,15 @@ namespace SpotifyOverlay
             headerPanel.MouseDown += DragWindow_MouseDown;
             headerPanel.Paint += delegate(object s, PaintEventArgs e)
             {
-                // Subtle ambient glow from the current album's dominant color
-                int below = drawerUp ? (int)(46 * drawerOpen) : 0; // at the outer edge, away from the list
+                // Ambient glow from the current album's dominant color, strongest at the outer edge, away from the list.
+                // On white it has to be much stronger to be seen, and runs on behind the tabs (see BuildDrawer).
+                int strong = Theme.Light ? LightGlow : 46, weak = Theme.Light ? LightGlowEdge : 0;
+                float turn = drawerUp ? drawerOpen : 0f;
+                int above = (int)(strong * (1f - turn)), below = (int)(weak + (strong - weak) * turn);
                 using (LinearGradientBrush glow = new LinearGradientBrush(
                     new Point(0, 0),
                     new Point(0, headerPanel.Height),
-                    Color.FromArgb(46 - below, Theme.Glow(currentAccent)),
+                    Color.FromArgb(above, Theme.Glow(currentAccent)),
                     Color.FromArgb(below, Theme.Glow(currentAccent))))
                 {
                     e.Graphics.FillRectangle(glow, 0, 0, headerPanel.Width, headerPanel.Height);
@@ -4228,6 +4254,14 @@ namespace SpotifyOverlay
             drawerPanel.Visible = false;
             drawerPanel.Paint += delegate(object s, PaintEventArgs e)
             {
+                Rectangle area = DrawerGlowArea();
+                if (area.Height > 0)
+                {
+                    using (LinearGradientBrush glow = new LinearGradientBrush(new Rectangle(0, -1, 1, area.Height + 1), Color.FromArgb(LightGlowEdge, Theme.Glow(currentAccent)), Color.FromArgb(0, Theme.Glow(currentAccent)), LinearGradientMode.Vertical))
+                    {
+                        e.Graphics.FillRectangle(glow, area);
+                    }
+                }
                 using (Pen p = new Pen(borderInner, 1f))
                 {
                     int y = drawerUp ? drawerPanel.Height - 1 : 0;
@@ -4699,6 +4733,7 @@ namespace SpotifyOverlay
             trackList.SetAccentColor(accent, currentAccentFg);
             statusDot.Invalidate();
             headerPanel.Invalidate();
+            if (Theme.Light && isExpanded) drawerPanel.Invalidate(DrawerGlowArea(), true);
             this.Invalidate();
         }
 
@@ -5248,6 +5283,8 @@ namespace SpotifyOverlay
             drawerGhost.RowTime = rowTime;
             drawerGhost.Back = bgMain;
             drawerGhost.Border = borderOuter;
+            drawerGhost.Glow = Color.FromArgb(LightGlowEdge, Theme.Glow(currentAccent));
+            drawerGhost.GlowHeight = DrawerGlowArea().Height;
             int headerY = this.Top + headerPanel.Top;
             drawerGhost.Render(this.Left, drawerUp ? headerY - drawerPanel.Height : headerY + S(H_COMPACT), this.Opacity);
         }
@@ -5276,7 +5313,11 @@ namespace SpotifyOverlay
             drawerOpen = Lerp(drawerFrom, to, eased * eased * (3f - 2f * eased));
             // A list that arrives on the way in is shown at once; on the way out the old picture stays
             if (isExpanded && trackList.ContentVersion != drawerPictureVersion) TakeDrawerPicture();
-            if (corners || drawerPanel.Height * drawerOpen < DrawerJoin) ApplyRoundedRegion();
+            if (corners || drawerPanel.Height * drawerOpen < DrawerJoin)
+            {
+                ApplyRoundedRegion();
+                headerPanel.Invalidate(); // the outline of the round corners would stay until the end
+            }
             RenderDrawer(Lerp(drawerFrom, 1f, t));
             btnExpand.Turn = drawerOpen;
             btnExpand.Invalidate();
