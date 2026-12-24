@@ -1,6 +1,6 @@
 {
-  "version": "1.7.1",
-  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/b8c6a7bf56669f95ef61c0eae4cca8b230101019/release/Spotify_Lite.zip",
-  "sha256": "a207cb3c2a5b29acba8eebeb6a466932c24eaea9c89258a28b005826d6541e26",
-  "notes": "Heller Modus mit kräftigeren Farben, flüssigeres Scrollen und stabilere Verbindung. Nach dem Abmelden bleibt nichts vom alten Konto übrig. Weiter direkt nach einem Songwechsel wiederholt den Song nicht mehr. Kurze Aussetzer von Spotify werden richtig angezeigt."
+  "version": "1.7.2",
+  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/75344e12da20381731dcd7de055d2d1241cebaa8/release/Spotify_Lite.zip",
+  "sha256": "f305ed79a81301e902c782c98b34f4f9b7a8f4750d8ed1b6e023edd8ac2e52fd",
+  "notes": "Songklick, Pause und Weiter reagieren sofort. Mit Soloist gehen sie direkt an den Player, auch wenn Spotify Befehle gerade abweist. Mit dem normalen Player wartet die App nur noch so lange, wie Spotify es verlangt."
 }
