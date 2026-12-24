@@ -7,3 +7,5 @@ overlay_settings.txt
 *.bak
 *.log
 app/*.exe
+startup.prof
+overlay_settings.txt.new
