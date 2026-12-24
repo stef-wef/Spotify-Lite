@@ -1,4 +1,4 @@
-Spotify Lite v1.7.3 - Ultra-leichter Musikplayer (~35 MB RAM)
+Spotify Lite v1.7.4 - Ultra-leichter Musikplayer (~35 MB RAM)
 =============================================================
 
 SO EINFACH GEHT'S (3 SCHRITTE):
@@ -16,10 +16,11 @@ WICHTIGE HINWEISE:
 - Rechtsklick auf einen Song: als Naechstes abspielen, zu Playlist
   oder Lieblingssongs hinzufuegen.
 - Ohne Maus schrumpft das Overlay, beim Darueberfahren wird es wieder
-  gross. Abschalten: drei Punkte -> "Verkleinern ohne Maus".
+  gross. Abschalten: drei Punkte -> "Klein machen, wenn die Maus weg ist".
+- Playlists: Klick aufs Cover spielt ab, Klick daneben oeffnet.
 - Plus im Overlay: laufenden Song direkt in eine Playlist legen.
 - Drei Punkte im Overlay: Anmelden, Abmelden, heller Modus,
-  Tastenkuerzel, Start mit Windows, Updates.
+  Tastenkuerzel, Beim Einschalten des PCs starten, Updates.
 - Groesse: an einer Ecke des Overlays ziehen.
 - Lautstaerke: Mausrad ueber dem Regler.
 - Lupe in einer Playlist: Songs darin suchen.
@@ -27,16 +28,16 @@ WICHTIGE HINWEISE:
 - An die Taskleiste anheften: Rechtsklick auf das neue "Spotify Lite"
   Icon auf deinem Desktop oder im Startmenue -> "An Taskleiste anheften".
 - Rechtsklick auf das Spotify-Lite-Symbol unten rechts bei der Uhr:
-  * Overlay zeigen / verstecken (Alt+M)
+  * Widget zeigen / verstecken (Alt+M)
   * Sleep-Timer
   * Player neu starten
-  * Debug-Log oeffnen (falls etwas nicht klappt)
+  * Fehlerprotokoll oeffnen (falls etwas nicht klappt)
   * Beenden
 
 FALLS KEIN TON KOMMT ODER LIEDER UEBERSPRINGEN:
 - Pruefe, ob dein Spotify-Konto Premium ist.
 - Falls in der offiziellen Spotify-App "Lossless" aktiviert ist,
   stelle die Audioqualitaet bitte auf "Sehr hoch" um.
-- Rechtsklick aufs Tray-Symbol -> "Debug-Log oeffnen" fuer genaue Diagnose.
+- Rechtsklick aufs Tray-Symbol -> "Fehlerprotokoll oeffnen" fuer genaue Diagnose.
 
 Viel Spass beim Musikhoeren!

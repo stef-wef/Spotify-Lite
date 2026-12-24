@@ -2,7 +2,7 @@
 
 > **Direkt herunterladen, entpacken, installieren — fertig!**
 >
-> ### 👉 [Spotify_Lite.zip herunterladen (v1.7.3)](https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip)
+> ### 👉 [Spotify_Lite.zip herunterladen (v1.7.4)](https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip)
 
 Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB beim offiziellen Desktop-Client). Läuft komplett ohne Browser/GPU-Last mit unsichtbarem Player im Hintergrund.
 
@@ -22,20 +22,21 @@ Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB be
 
 - **Ultra-sparsam:** ~35 MB Private RAM (`SpotifyOverlay.exe`) + ~15 MB (`spotify_player.exe`), 0 % GPU-Last
 - **Zuverlässige Audio-Ausgabe (v1.2.0):** Wählt automatisch deinen PC (`Spotify Lite`) als aktives Gerät, hebt versehentliche Stummschaltung auf und erneuert Spotify-Tokens automatisch
-- **Dynamische Album-Farben:** Beim Songwechsel blenden Cover und Farben weich über, dazu läuft eine Lichtwelle durchs Overlay. Passt Akzentfarbe, Glow, Rand, Buttons und Slider automatisch ans aktuelle Cover an *(im Menü `⋯` abschaltbar)*
+- **Dynamische Album-Farben:** Beim Songwechsel blenden Cover und Farben weich über, dazu läuft eine Lichtwelle durchs Overlay. Passt Akzentfarbe, Glow, Rand, Buttons und Slider automatisch ans aktuelle Cover an *(im Menü `⋯` unter `Farben vom Albumcover` abschaltbar)*
 - **Playlists, Lieblingssongs, Zuletzt & Suche:** Lange Listen werden vollständig geladen (bis 10'000 Titel), mit echten abgerundeten Cover-Thumbnails + gespeicherten **Letzten Suchanfragen**
 - **Herz & Playlists:** Laufenden Song mit dem Herz speichern oder mit dem Plus direkt in eine eigene Playlist legen (Auswahl mit Covern), jeden anderen Song per Rechtsklick
 - **Mini-Ansicht:** Ohne Maus schrumpft das Overlay weich auf Cover, Titel und Fortschritt, beim Darüberfahren kommen die Knöpfe zurück *(im Menü `⋯` abschaltbar)*
-- **Sortierte Playlists:** Zuletzt gespielte oder mit neuen Songs ergänzte Playlists stehen oben
+- **Playlists mit einem Klick:** Ein Klick aufs Cover spielt die Playlist ab, ein Klick daneben öffnet sie. Zuletzt gespielte oder mit neuen Songs ergänzte Playlists stehen oben
 - **Suche beim Tippen:** Songs oder Playlists erscheinen ohne Enter, dazu der Suchverlauf. In jeder geöffneten Playlist filtert die **Lupe** nach Titel und Künstler
 - **Warteschlange:** Mit dem Listen-Symbol oben sehen, was als Nächstes läuft, direkt dorthin springen, Songs mit gedrückter Maustaste umsortieren und per Rechtsklick als Nächstes einreihen
 - **Repeat, Gerätewahl & Sleep-Timer:** Alles oder einen Song wiederholen, auf PC oder Handy abspielen, nach 15 bis 90 Minuten oder am Songende stoppen
-- **Anpassbar:** Grösse stufenlos an einer Ecke ziehen, heller oder dunkler Modus, eigene Tastenkürzel, Start mit Windows, Lautstärke der Songs angleichen oder Ton unverändert lassen
+- **Anpassbar:** Grösse stufenlos an einer Ecke ziehen, heller oder dunkler Modus, eigene Tastenkürzel, Start beim Einschalten des PCs, alle Songs gleich laut oder unverändert
+- **Deutsch & Englisch:** Richtet sich nach der Sprache von Windows (English on every PC that is not set to German)
 - **Hohe Qualität:** 320 kbit/s *(Lossless ist mit dem eingebauten Player nicht möglich)*
-- **Flackerfreie Custom-UI:** Doppelt gepufferte Track-Liste, eigene dünne dunkle Scrollbar, flüssiger Seek-Balken, Shuffle & **`∞ Autoplay`**
+- **Flackerfreie Custom-UI:** Doppelt gepufferte Track-Liste, eigene dünne dunkle Scrollbar, flüssiger Seek-Balken, Shuffle & **`∞ Ähnliche Songs`** *(spielt nach dem letzten Song passende Musik weiter)*
 - **Unsichtbarer Player:** Kein offenes Terminal-Fenster nötig; Lautstärkeregler, auch mit dem Mausrad (verändert nur Spotify, nicht Spiel oder Discord)
-- **GitHub Auto-Updater:** Prüft jedes Paket per SHA-256-Prüfsumme und startet die App danach in jedem Fall wieder. Sucht beim Start automatisch (und jederzeit im Menü `⋯`) auf neue Versionen — Login, Playlists und Suchverlauf bleiben erhalten
-- **Eingebautes Debugging (v1.2.0):** Rechtsklick auf das Tray-Symbol → **`Debug-Log öffnen`** zeigt direkt Status, API-Meldungen und die letzten Zeilen des Players
+- **GitHub Auto-Updater:** Zeigt vor dem Laden, was neu ist. Prüft jedes Paket per SHA-256-Prüfsumme und startet die App danach in jedem Fall wieder. Sucht beim Start automatisch (und jederzeit im Menü `⋯`) auf neue Versionen — Login, Playlists und Suchverlauf bleiben erhalten
+- **Eingebautes Debugging (v1.2.0):** Rechtsklick auf das Tray-Symbol → **`Fehlerprotokoll öffnen`** zeigt direkt Status, API-Meldungen und die letzten Zeilen des Players
 
 ---
 
@@ -43,14 +44,14 @@ Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB be
 
 - **`Alt + M`**: Overlay jederzeit ein-/ausblenden *(änderbar, weitere Kürzel für Play, Skip, Lautstärke und Herz im Menü unter `Tastenkürzel...`)*
 - **Rechtsklick auf einen Song**: Als Nächstes abspielen, zu Playlist oder Lieblingssongs hinzufügen
-- **`⋯` im Overlay**: Anmelden und Abmelden, heller Modus, Tastenkürzel, Start mit Windows, Album-Farben, Hilfe bei fehlendem Ton und Updates
+- **`⋯` im Overlay**: Anmelden und Abmelden, heller Modus, Tastenkürzel, Start beim Einschalten des PCs, Farben vom Albumcover, Hilfe bei fehlendem Ton, Player neu starten und Updates
 - **Ecke ziehen**: Overlay grösser oder kleiner machen
 - **Mausrad über dem Lautstärkeregler**: lauter oder leiser
 - **Rechtsklick auf das Tray-Symbol** *(unten rechts bei der Uhr)*:
-  - Overlay zeigen / verstecken (`Alt+M`)
+  - Widget zeigen / verstecken (`Alt+M`)
   - Sleep-Timer
   - Player neu starten
-  - **Debug-Log öffnen**
+  - **Fehlerprotokoll öffnen**
   - Beenden
 - **An Taskleiste anheften:** Rechtsklick auf das `Spotify Lite` Icon auf dem Desktop oder im Startmenü → *An Taskleiste anheften*
 
@@ -62,7 +63,7 @@ Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB be
 2. **Lossless-Qualität deaktivieren:** Falls in der offiziellen Spotify-App (Handy/Desktop) **Lossless** aktiviert ist, bitte auf **Sehr hoch (320 kbit/s)** umstellen — sonst kann Spotify die Audio-Entschlüsselung ablehnen und Lieder werden nach wenigen Sekunden übersprungen.
 3. **Windows-Audioformat:** In den Windows Sound-Einstellungen *(Geräteeigenschaften → Erweitert)* **16-Bit / 44100 Hz** oder **48000 Hz** wählen, falls der Player das Gerät ablehnt.
 4. **Ad-Blocker / Pi-hole / VPN:** Sicherstellen, dass `*.spotify.com` (insbesondere `ap-*.spotify.com` und `spclient.spotify.com`) nicht blockiert wird.
-5. **Debug-Log öffnen:** Rechtsklick aufs Tray-Symbol → **`Debug-Log öffnen`** und bei Bedarf teilen — enthält keine Passwörter oder Login-Tokens.
+5. **Fehlerprotokoll öffnen:** Rechtsklick aufs Tray-Symbol → **`Fehlerprotokoll öffnen`** und bei Bedarf teilen — enthält keine Passwörter oder Login-Tokens.
 
 ---
 

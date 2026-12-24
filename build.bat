@@ -6,7 +6,7 @@ if not exist "%CSC%" (
     exit /b 1
 )
 if not exist "%~dp0app" mkdir "%~dp0app"
-"%CSC%" /nologo /target:winexe /platform:x64 /optimize+ /warn:4 /warnaserror+ /win32icon:"%~dp0assets\SpotifyLite.ico" /out:"%~dp0app\SpotifyOverlay.exe" /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.FileSystem.dll "%~dp0src\Overlay.cs"
+"%CSC%" /nologo /target:winexe /platform:x86 /optimize+ /warn:4 /warnaserror+ /win32icon:"%~dp0assets\SpotifyLite.ico" /out:"%~dp0app\SpotifyOverlay.exe" /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.FileSystem.dll "%~dp0src\Overlay.cs"
 if errorlevel 1 (
     echo [FEHLER] Kompilierung fehlgeschlagen.
     exit /b 1

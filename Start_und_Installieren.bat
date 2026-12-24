@@ -85,7 +85,7 @@ if not exist "%DEST%\SpotifyOverlay.exe" (
     if not defined CSFILE if exist "%BASE%src\Overlay.cs" set "CSFILE=%BASE%src\Overlay.cs"
     if defined CSFILE if exist "%CSC%" (
         echo [!] SpotifyOverlay.exe fehlte - kompiliere direkt lokal ...
-        "%CSC%" /nologo /target:winexe /platform:x64 /optimize+ /warn:4 /win32icon:"%DEST%\SpotifyLite.ico" /out:"%DEST%\SpotifyOverlay.exe" /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.FileSystem.dll "!CSFILE!"
+        "%CSC%" /nologo /target:winexe /platform:x86 /optimize+ /warn:4 /win32icon:"%DEST%\SpotifyLite.ico" /out:"%DEST%\SpotifyOverlay.exe" /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.FileSystem.dll "!CSFILE!"
     )
 )
 
@@ -132,7 +132,7 @@ echo - Ein-/Ausblenden: Alt + M
 echo - An Taskleiste anheften: Rechtsklick auf das
 echo   Desktop- oder Startmenue-Icon -^> An Taskleiste anheften
 echo - Rechtsklick aufs Tray-Symbol (bei der Uhr) fuer
-echo   Sleep-Timer, Debug-Log ^& Beenden
+echo   Sleep-Timer, Fehlerprotokoll ^& Beenden
 echo ================================================
 timeout /t 5 >nul
 endlocal

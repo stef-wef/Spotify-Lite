@@ -18,7 +18,7 @@ $text = [IO.File]::ReadAllText($manifestPath)
 $manifest = $text | ConvertFrom-Json
 if ((Get-FileHash -LiteralPath (Join-Path $root 'release\Spotify_Lite.zip')).Hash -ne $manifest.sha256) { throw 'version.json passt nicht zur ZIP, zuerst package.ps1 starten.' }
 
-Invoke-Push $Message @('LIESMICH.txt', 'README.md', 'package.ps1', 'publish.ps1', 'release/Spotify_Lite.zip', 'src/Overlay.cs')
+Invoke-Push $Message @('LIESMICH.txt', 'README.md', 'build.bat', 'Start_und_Installieren.bat', 'package.ps1', 'publish.ps1', 'release/Spotify_Lite.zip', 'src/Overlay.cs')
 $commit = (& $Git -C $root rev-parse HEAD).Trim()
 $url = "https://github.com/stef-wef/Spotify-Lite/raw/$commit/release/Spotify_Lite.zip"
 

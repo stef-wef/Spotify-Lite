@@ -1,7 +1,7 @@
 # Builds the release: compiles the overlay, packs release\Spotify_Lite.zip and writes
 # version.json with the matching SHA-256. The version comes from AppVersion in src\Overlay.cs.
 # spotify_player.exe is taken from the existing release ZIP unless -PlayerExe is given.
-param([string]$PlayerExe = '', [string]$Notes = '')
+param([string]$PlayerExe = '', [string]$Notes = '', [string]$NotesEn = '')
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -43,10 +43,11 @@ try {
 $source = [IO.File]::ReadAllText((Join-Path $root 'src\Overlay.cs'))
 $version = [regex]::Match($source, 'AppVersion = "([\d.]+)"').Groups[1].Value
 $manifestPath = Join-Path $root 'version.json'
-if (-not $Notes) { $Notes = ([IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json).notes }
+$last = [IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
+if (-not $Notes) { $Notes = $last.notes; $NotesEn = [string]$last.notes_en }
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
 $manifest = "{`n  `"version`": `"$version`",`n" +
     "  `"zip_url`": `"https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip?v=$version`",`n" +
-    "  `"sha256`": `"$hash`",`n  `"notes`": $($Notes | ConvertTo-Json)`n}`n"
+    "  `"sha256`": `"$hash`",`n  `"notes`": $($Notes | ConvertTo-Json),`n  `"notes_en`": $($NotesEn | ConvertTo-Json)`n}`n"
 [IO.File]::WriteAllText($manifestPath, $manifest, $enc)
 Write-Output "Release v$version gepackt: $hash"
