@@ -754,7 +754,7 @@ namespace SpotifyOverlay
             RectangleF rect = new RectangleF(0.5f, 0.5f, Width / f - 1f, Height / f - 1f);
             using (GraphicsPath gp = GdiHelpers.CreateRoundRect(rect, 10f))
             using (SolidBrush br = new SolidBrush(fillCol))
-            using (Pen pen = new Pen(IsFocused ? BorderFocus : borderIdle, 1f))
+            using (Pen pen = new Pen(IsFocused ? BorderFocus : borderIdle, IsFocused ? 1.5f : 1f))
             {
                 g.FillPath(br, gp);
                 g.DrawPath(pen, gp);
@@ -2300,12 +2300,12 @@ namespace SpotifyOverlay
 
             float trackTop = 4f;
             float trackH = Math.Max(1f, Height - 8f);
-            float thumbH = Math.Max(28f, trackH * ((float)Height / TotalContentHeight));
+            float thumbH = Math.Max(28f * GdiHelpers.UiScale, trackH * ((float)Height / TotalContentHeight));
             if (thumbH > trackH) thumbH = trackH;
             float ratio = maxS > 0f ? (scrollY / maxS) : 0f;
             float thumbY = trackTop + ratio * (trackH - thumbH);
-            float thumbW = expanded ? 6f : 4.5f;
-            float thumbX = Width - 6f - thumbW / 2f;
+            float thumbW = (expanded ? 6f : 4.5f) * GdiHelpers.UiScale;
+            float thumbX = Width - 6f * GdiHelpers.UiScale - thumbW / 2f;
             return new RectangleF(thumbX, thumbY, thumbW, thumbH);
         }
 
@@ -2522,7 +2522,8 @@ namespace SpotifyOverlay
             {
                 if (!string.IsNullOrEmpty(emptyText))
                 {
-                    Rectangle r = new Rectangle(16, 0, Width - 32, Height);
+                    int side = GdiHelpers.S(24);
+                    Rectangle r = new Rectangle(side, 0, Width - 2 * side, Height);
                     TextRenderer.DrawText(g, emptyText, fontEmpty, r, colTextDim,
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
                 }
@@ -2698,7 +2699,7 @@ namespace SpotifyOverlay
                 bool expanded = scrollHover || scrollDragging;
                 if (expanded)
                 {
-                    using (GraphicsPath trackGp = GdiHelpers.CreatePill(Width - 9f, 4f, 6f, Height - 8f))
+                    using (GraphicsPath trackGp = GdiHelpers.CreatePill(Width - 9f * f, 4f, 6f * f, Height - 8f))
                     {
                         g.FillPath(brScrollTrack, trackGp);
                     }
@@ -3011,7 +3012,7 @@ namespace SpotifyOverlay
         protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
         {
             Rectangle r = e.ImageRectangle;
-            float cx = r.X + r.Width / 2f + 3f, cy = e.Item.Height / 2f;
+            float cx = r.X + r.Width / 2f + 3f * M, cy = e.Item.Height / 2f;
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             using (Pen p = RoundPen(Theme.Green, 2f * M))
             {
