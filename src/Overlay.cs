@@ -6476,7 +6476,11 @@ namespace SpotifyOverlay
                 try
                 {
                     string json = ApiRequest("GET", "https://api.spotify.com/v1/me", null);
-                    if (string.IsNullOrEmpty(json)) return;
+                    if (string.IsNullOrEmpty(json))
+                    {
+                        if (account == accountGeneration) accountTierChecked = false; // a later poll asks again
+                        return;
+                    }
                     JavaScriptSerializer ser = new JavaScriptSerializer();
                     Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(json);
                     if (root == null || account != accountGeneration) return;
@@ -6497,7 +6501,7 @@ namespace SpotifyOverlay
                                 nonPremiumWarned = true;
                                 Tell(Lang.T("Spotify Premium fehlt", "Spotify Premium is missing"),
                                     Lang.T("Dein Spotify-Konto hat kein Premium (Tarif: ", "Your Spotify account has no Premium (plan: ") + product + ").\n\n"
-                                    + Lang.T("Spotify erlaubt das Abspielen in Spotify Lite nur mit Premium.", "Spotify allows playing in Spotify Lite with Premium only."));
+                                    + Lang.T("Spotify erlaubt das Abspielen in Spotify Lite nur mit Premium. Du kannst die normale Spotify-App öffnen und dort Musik hören. Play, Pause und Weiter gehen dann auch von hier aus.", "Spotify allows playing in Spotify Lite with Premium only. You can open the normal Spotify app and listen there. Play, pause and next then also work from here."));
                             }
                         });
                     }
@@ -6620,6 +6624,7 @@ namespace SpotifyOverlay
 
         private int soloistRefusedAccount = -1;
         private DateTime soloistRefusedUtc = DateTime.MinValue;
+        private DateTime appTriedUtc = DateTime.MinValue;
 
         // Background thread. If the normal Spotify app is open on this PC, the song plays there without any question.
         private bool UseOpenSpotifyApp()
@@ -6683,6 +6688,7 @@ namespace SpotifyOverlay
             if (useSoloist && triggeredByRapidSkip && !engineBusy && !pairingCheck)
                 SafeUi(delegate { ShowStatus(Lang.T("Kein Ton, Grund im Fehlerprotokoll", "No sound, see the error log")); });
             if (useSoloist || engineBusy || pairingCheck) return; // the log belongs to the standard engine
+            if (chosenDeviceId != "" || otherDevicePlaying) return; // nor to music on another device
             if (!triggeredByRapidSkip && (DateTime.UtcNow - lastBackendLogCheckUtc).TotalSeconds < 6) return;
             lastBackendLogCheckUtc = DateTime.UtcNow;
 
@@ -6690,7 +6696,9 @@ namespace SpotifyOverlay
             {
                 string logPath = GetLatestBackendLogPath();
                 if (string.IsNullOrEmpty(logPath)) return;
-                string[] tail = NewerLines(ReadTailLinesShared(logPath, 40), DateTime.UtcNow.AddMinutes(-2)); // older trouble is over
+                DateTime from = DateTime.UtcNow.AddMinutes(-2); // older trouble is over
+                if (refusalHandledUtc > from) from = refusalHandledUtc;
+                string[] tail = NewerLines(ReadTailLinesShared(logPath, 40), from);
                 if (tail.Length == 0) return;
 
                 string foundKeyErr = "";
@@ -6731,6 +6739,7 @@ namespace SpotifyOverlay
                 if (refused)
                 {
                     refusalHandledUtc = DateTime.UtcNow;
+                    int account = accountGeneration;
                     // A Soloist of another account is not tried again with every song
                     if (soloistRefusedAccount != accountGeneration || (DateTime.UtcNow - soloistRefusedUtc).TotalMinutes > 15)
                     {
@@ -6739,10 +6748,18 @@ namespace SpotifyOverlay
                             PlayAgainAfterRefusal();
                             return;
                         }
-                        soloistRefusedAccount = accountGeneration;
+                        soloistRefusedAccount = account;
                         soloistRefusedUtc = DateTime.UtcNow;
                     }
-                    if (UseOpenSpotifyApp()) return;
+                    if (account != accountGeneration) return; // signed out meanwhile
+                    if ((DateTime.UtcNow - appTriedUtc).TotalMinutes > 2) // when the app does not take the song, explain it instead of trying again and again
+                    {
+                        if (UseOpenSpotifyApp())
+                        {
+                            appTriedUtc = DateTime.UtcNow;
+                            return;
+                        }
+                    }
                     PauseSkipping();
                 }
                 string footer;
@@ -6751,6 +6768,7 @@ namespace SpotifyOverlay
 
                 SafeUi(delegate
                 {
+                    if (refused) ShowStatus(footer); // also in the closed widget: the music has just stopped
                     lblFooterStatus.Text = footer;
                     if (footer == BusyFooter) return; // passes by itself, not worth a window
                     if (!audioErrorDialogShown)
@@ -6897,7 +6915,7 @@ namespace SpotifyOverlay
 
                     if (isPlay && !isMuted && volSlider.Value > 0.01f)
                     {
-                        AudioMixerHelper.SetAppVolume(EngineProcess, volSlider.Value);
+                        AudioMixerHelper.SetAppVolume(VolumeProcess, volSlider.Value);
                     }
 
                     // Spotify reports the change a little late: ask again soon instead of showing the old song for seconds
@@ -7151,7 +7169,7 @@ namespace SpotifyOverlay
                     through = true;
                     if (!isMuted && volSlider.Value > 0.01f)
                     {
-                        AudioMixerHelper.SetAppVolume(EngineProcess, volSlider.Value);
+                        AudioMixerHelper.SetAppVolume(VolumeProcess, volSlider.Value);
                     }
 
                     // Reset rapid-skip baseline on manual track selection
@@ -7191,7 +7209,7 @@ namespace SpotifyOverlay
                         errTxt = Lang.T("Player nicht verbunden (drei Punkte, neu starten)", "Player not connected (three dots, restart)");
                     }
                     DebugLog("PlayTrackAsync failed: HTTP " + code + " - " + details);
-                    SafeUi(delegate { lblFooterStatus.Text = errTxt; });
+                    SafeUi(delegate { ShowStatus(errTxt); });
                 }
                 catch (Exception ex)
                 {
@@ -7627,14 +7645,33 @@ namespace SpotifyOverlay
             });
         }
 
+        [DllImport("kernel32.dll")] private static extern bool GetExitCodeProcess(IntPtr process, out int code);
+        private static volatile int enginePid = 0; // found last time: asking for one process is much lighter than listing all
+
+        private static bool IsEngine(int id)
+        {
+            IntPtr h = id == 0 ? IntPtr.Zero : OpenProcess(0x1000, false, id);
+            if (h == IntPtr.Zero) return false;
+            int code;
+            bool alive = GetExitCodeProcess(h, out code) && code == 259;
+            CloseHandle(h);
+            if (!alive) return false;
+            string path = ProgramPath(id);
+            return useSoloist ? string.Equals(path, SoloistExe, StringComparison.OrdinalIgnoreCase)
+                : string.Equals(Path.GetFileNameWithoutExtension(path), EngineProcess, StringComparison.OrdinalIgnoreCase);
+        }
+
         private static bool IsSpotifyPlayerRunning()
         {
+            if (IsEngine(enginePid)) return true;
+            enginePid = 0;
             Process[] procs = Process.GetProcessesByName(EngineProcess);
             bool running = false;
             for (int i = 0; i < procs.Length; i++)
             {
                 string path = useSoloist && !running ? ProgramPath(procs[i].Id) : "";
                 running |= path == "" || string.Equals(path, SoloistExe, StringComparison.OrdinalIgnoreCase); // somebody may run Soloist for something else
+                if (running && enginePid == 0) enginePid = procs[i].Id;
                 procs[i].Dispose();
             }
             return running;
@@ -7682,7 +7719,8 @@ namespace SpotifyOverlay
 
 
             bool spRunning = IsSpotifyPlayerRunning();
-            if (!spRunning && (DateTime.UtcNow - lastAutoRestartUtc).TotalSeconds > 30)
+            bool noPremium = accountProduct != "" && !string.Equals(accountProduct, "premium", StringComparison.OrdinalIgnoreCase); // the player ends itself then
+            if (!spRunning && !noPremium && (DateTime.UtcNow - lastAutoRestartUtc).TotalSeconds > 30)
             {
                 lastAutoRestartUtc = DateTime.UtcNow;
                 DebugLog("Poll detected spotify_player.exe stopped unexpectedly -> auto-restarting backend.");
@@ -7698,7 +7736,7 @@ namespace SpotifyOverlay
                 lblFooterStatus.Text = spRunning ? ReadyText() : Lang.T("Der Player läuft nicht", "The player is not running");
             }
 
-            if ((DateTime.UtcNow - lastVolWrite).TotalSeconds > 2.5)
+            if ((this.Visible || pendingVolume >= 0f) && (DateTime.UtcNow - lastVolWrite).TotalSeconds > 2.5)
             {
                 SyncBackendVolume();
             }
@@ -7926,6 +7964,7 @@ namespace SpotifyOverlay
                         string a = string.IsNullOrEmpty(artist) ? "spotify_player" : artist;
                         if (lblTrack.Text != t) lblTrack.Text = t;
                         if (lblArtist.Text != a && (isExpanded || !holdStatus)) lblArtist.Text = a;
+                        else if (lblArtist.Text == shownStatus) artistBeforeStatus = a;
                         lblTimeCur.Text = FormatMs(progMs);
                         lblTimeDur.Text = FormatMs(durMs);
 
@@ -9245,7 +9284,12 @@ namespace SpotifyOverlay
                 {
                     // Runs, but Spotify has not sent the list yet
                     BackToThisPc();
-                    RunAction(null, delegate { EnsureSpotifyLiteDeviceId(true, true); SafeUi(delegate { PollNowPlayingAsync(); }); });
+                    RunAction(null, delegate
+                    {
+                        lock (deviceLock) cachedSpotifyLiteDeviceId = "";
+                        bool there = EnsureSpotifyLiteDeviceId(true, true) != "";
+                        SafeUi(delegate { if (there) PollNowPlayingAsync(); else RestartHiddenBackend(false); });
+                    });
                 }
                 else { chosenDeviceId = ""; RestartHiddenBackend(false); }
             };
@@ -9355,7 +9399,7 @@ namespace SpotifyOverlay
                     catch (Exception ex) { DebugLog("Waiting for the Spotify app: " + ex.Message); }
                     System.Threading.Thread.Sleep(3000);
                 }
-                SafeUi(delegate { if (gen == switchGen && account == accountGeneration) ShowStatus(Lang.T("Spotify-App nicht gefunden, bitte Geräte-Symbol benutzen", "Spotify app not found, please use the device icon")); });
+                SafeUi(delegate { if (gen == switchGen && account == accountGeneration) ShowStatus(Lang.T("Spotify-App nicht gefunden. Dasselbe Konto?", "Spotify app not found. Same account?")); });
             });
         }
 
@@ -9584,7 +9628,7 @@ namespace SpotifyOverlay
         private void EndResize()
         {
             resizing = false;
-            savedUiScale = GdiHelpers.UiScale / GdiHelpers.SystemScale;
+            if (GdiHelpers.UiScale != resizeScale) savedUiScale = GdiHelpers.UiScale / GdiHelpers.SystemScale;
             this.Capture = false;
             ApplyRoundedRegion();
             KeepOnScreen();
@@ -10906,26 +10950,36 @@ namespace SpotifyOverlay
                 bool phase1Ok = HasWebApiTokenInActiveCache();
                 bool phase2Ok = false;
 
-                if (!phase1Ok)
+                try
                 {
-                    DebugLog("Login Phase 1 (Web API PKCE) starting...");
-                    phase1Ok = RunWebApiPkceLogin(out errMsg);
-                    DebugLog("Login Phase 1 result: ok=" + phase1Ok + (string.IsNullOrEmpty(errMsg) ? "" : (" | err=" + errMsg)));
-                    if (phase1Ok)
+                    if (!phase1Ok)
                     {
-                        // Give Windows a brief moment to fully release loopback port 8989 before Phase 2 binds it
-                        System.Threading.Thread.Sleep(300);
+                        DebugLog("Login Phase 1 (Web API PKCE) starting...");
+                        phase1Ok = RunWebApiPkceLogin(out errMsg);
+                        DebugLog("Login Phase 1 result: ok=" + phase1Ok + (string.IsNullOrEmpty(errMsg) ? "" : (" | err=" + errMsg)));
+                        if (phase1Ok)
+                        {
+                            // Give Windows a brief moment to fully release loopback port 8989 before Phase 2 binds it
+                            System.Threading.Thread.Sleep(300);
+                        }
+                    }
+
+                    // Set up, but not known whether it belongs to this account: that is so after signing out
+                    bool tryBack = phase1Ok && !useSoloist && !loginCancelRequested && !File.Exists(SoloistMark("paired"));
+                    if (phase1Ok && (useSoloist || (tryBack && BringSoloistBack()))) phase2Ok = true;
+                    else if (phase1Ok)
+                    {
+                        DebugLog("Login Phase 2 (streaming credentials) starting...");
+                        // The check above is not repeated with the first song
+                        if (tryBack && !loginCancelRequested) { soloistRefusedAccount = accountGeneration; soloistRefusedUtc = DateTime.UtcNow; }
+                        phase2Ok = RunStreamingCredentialsLogin(exe, out exitCode, out errMsg);
+                        DebugLog("Login Phase 2 result: ok=" + phase2Ok + " | exitCode=" + exitCode + (string.IsNullOrEmpty(errMsg) ? "" : (" | err=" + errMsg)));
                     }
                 }
-
-                // Set up, but not known whether it belongs to this account: that is so after signing out
-                bool tryBack = phase1Ok && !useSoloist && !loginCancelRequested && !File.Exists(SoloistMark("paired"));
-                if (phase1Ok && (useSoloist || (tryBack && BringSoloistBack()))) phase2Ok = true;
-                else if (phase1Ok)
+                catch (Exception ex) // the login has to end in any case, otherwise nothing works any more
                 {
-                    DebugLog("Login Phase 2 (streaming credentials) starting...");
-                    phase2Ok = RunStreamingCredentialsLogin(exe, out exitCode, out errMsg);
-                    DebugLog("Login Phase 2 result: ok=" + phase2Ok + " | exitCode=" + exitCode + (string.IsNullOrEmpty(errMsg) ? "" : (" | err=" + errMsg)));
+                    DebugLog("Login: " + ex.Message);
+                    errMsg = Lang.T("Die Anmeldung hat nicht geklappt: ", "Signing in did not work: ") + ex.Message;
                 }
 
                 SafeUi(delegate
@@ -11006,6 +11060,16 @@ namespace SpotifyOverlay
             if (!Ask(Lang.T("Von Spotify abmelden?", "Sign out of Spotify?"),
                 Lang.T("Die Musik in Spotify Lite stoppt. Du kannst dich jederzeit wieder anmelden, auch mit einem anderen Konto.", "The music in Spotify Lite stops. You can sign in again at any time, also with another account."),
                 Lang.T("Abmelden", "Sign out"), Lang.T("Abbrechen", "Cancel"))) return;
+            if (isPlaying && VolumeProcess == "Spotify")
+            {
+                // Plays in the Spotify app, which goes on running
+                Task pause = Task.Run(delegate
+                {
+                    try { ApiRequest("PUT", "https://api.spotify.com/v1/me/player/pause", null); }
+                    catch (Exception ex) { DebugLog("Pause before signing out: " + ex.Message); }
+                });
+                pause.Wait(2000);
+            }
             SignOut();
             DebugLog("Signed out by user.");
             showAccountDialog = true;
@@ -11229,7 +11293,7 @@ namespace SpotifyOverlay
         [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder name, ref int size);
 
-        private static string ProgramPath(int id)
+        internal static string ProgramPath(int id)
         {
             IntPtr h = OpenProcess(0x1000, false, id);
             if (h == IntPtr.Zero) return "";
@@ -11272,9 +11336,9 @@ namespace SpotifyOverlay
                     DebugLog("Soloist stopped right after the start, code " + code);
                     if (code == SoloistExpired && (DateTime.UtcNow - soloistRenewedUtc).TotalMinutes > 10) // not in a circle, e.g. with a wrong date
                     {
-                        soloistRenewedUtc = DateTime.UtcNow;
                         SafeUi(delegate { lblFooterStatus.Text = Lang.T("Soloist wird erneuert...", "Renewing Soloist..."); });
                         DownloadSoloist();
+                        soloistRenewedUtc = DateTime.UtcNow;
                         SafeUi(delegate { EnsureHiddenBackendRunning(); });
                         return;
                     }
@@ -11776,7 +11840,9 @@ namespace SpotifyOverlay
                             {
                                 backendOnline = false;
                                 statusDot.Invalidate();
-                                lblFooterStatus.Text = Lang.T("Player abgestürzt (Code ", "The player crashed (code ") + ec + ")";
+                                lblFooterStatus.Text = accountProduct != "" && !string.Equals(accountProduct, "premium", StringComparison.OrdinalIgnoreCase)
+                                    ? Lang.T("Dafür braucht es Spotify Premium", "Spotify Premium is required")
+                                    : Lang.T("Player abgestürzt (Code ", "The player crashed (code ") + ec + ")";
                                 SetPlayerButton(StartPlayerText);
                             });
                         }
@@ -11826,7 +11892,8 @@ namespace SpotifyOverlay
             RestartHiddenBackend(true);
         }
 
-        private int restartGeneration = 0; // UI thread
+        private int restartGeneration = 0;     // UI thread
+        private MediaItem restartSong = null; // UI thread; waits for the new player
 
         private void RestartHiddenBackend(bool goOn)
         {
@@ -11836,8 +11903,10 @@ namespace SpotifyOverlay
             rapidSkipCount = 0;
             lastReportedBackendError = "";
             bool elsewhere = otherDevicePlaying || chosenDeviceId != "";
-            MediaItem song = goOn && isPlaying && !elsewhere ? CurrentSong() : null;
-            int playGen = autoplayGeneration;
+            // Clicked again while it is still restarting: the song of the first click
+            MediaItem song = !goOn || elsewhere ? null : isPlaying ? CurrentSong() : restartSong;
+            restartSong = song;
+            int playGen = autoplayGeneration, press = pressGen;
             StopBackend();
             if (!engineBusy && IsSpotifyPlayerRunning())
             {
@@ -11855,12 +11924,18 @@ namespace SpotifyOverlay
                 for (int i = 0; i < 6 && !ready && gen == restartGeneration; i++) ready = EnsureSpotifyLiteDeviceId(false, true) != "";
                 SafeUi(delegate
                 {
-                    if (gen != restartGeneration || loginInProgress || engineBusy || pairingCheck) return;
-                    if (!ready) { ShowStatus(Lang.T("Spotify findet den Player noch nicht", "Spotify does not see the player yet")); return; }
+                    if (gen != restartGeneration) return;
+                    restartSong = null;
+                    if (loginInProgress || engineBusy || pairingCheck) return;
+                    if (!ready) { ShowStatus(Lang.T("Player nicht gefunden, sonst neu anmelden", "Player not found, else sign in again")); return; }
                     ShowStatus(elsewhere ? Lang.T("Player neu gestartet, Musik läuft auf anderem Gerät", "Player restarted, music is on another device")
                         : Lang.T("Player ist neu gestartet", "The player has been restarted"));
-                    if (song != null && playGen == autoplayGeneration) PlayTrackAsync(song);
+                    if (song != null && playGen == autoplayGeneration && press == pressGen) PlayTrackAsync(song);
                 });
+                if (song == null || !ready) return;
+                // Spotify can still have the old player in its list, then the song does not arrive
+                System.Threading.Thread.Sleep(7000);
+                SafeUi(delegate { if (gen == restartGeneration && playGen + 1 == autoplayGeneration && press == pressGen && !isPlaying && !otherDevicePlaying) PlayTrackAsync(song); });
             });
         }
 
@@ -11873,6 +11948,7 @@ namespace SpotifyOverlay
             item.Subtitle = lblArtist.Text == shownStatus ? artistBeforeStatus : lblArtist.Text;
             item.Uri = currentTrackUri;
             item.ContextUri = playingContextUri ?? "";
+            item.IsFromSearchOrLoose = item.ContextUri == "" || (lastStarted != null && lastStarted.Uri == item.Uri && lastStarted.IsFromSearchOrLoose);
             int ms = lastProgressMs + (isPlaying ? (int)(DateTime.UtcNow - lastProgressUtc).TotalMilliseconds : 0);
             item.StartMs = ms > 3000 && ms < currentDurationMs - 3000 ? ms : 0;
             return item;
@@ -12394,17 +12470,11 @@ namespace SpotifyOverlay
                             ctl2.GetProcessId(out pid);
                             if (pid > 0)
                             {
-                                try
+                                // Much lighter than the Process class, which reads the list of all processes for a name
+                                if (string.Equals(Path.GetFileNameWithoutExtension(OverlayForm.ProgramPath((int)pid)), processName, StringComparison.OrdinalIgnoreCase))
                                 {
-                                    using (Process p = Process.GetProcessById((int)pid))
-                                    {
-                                        if (string.Equals(p.ProcessName, processName, StringComparison.OrdinalIgnoreCase))
-                                        {
-                                            return ctl as ISimpleAudioVolume;
-                                        }
-                                    }
+                                    return ctl as ISimpleAudioVolume;
                                 }
-                                catch { }
                             }
                         }
                         if (ctl != null) Marshal.ReleaseComObject(ctl);
