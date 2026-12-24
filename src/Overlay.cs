@@ -657,16 +657,17 @@ namespace SpotifyOverlay
                     {
                         g.FillRectangle(bg, 0, 0, w, h);
                     }
+                    g.ScaleTransform(w / 48f, h / 48f); // the logo is drawn for 48 x 48, the small view has a smaller cover
                     using (SolidBrush b = new SolidBrush(AccentColor))
                     {
-                        g.FillEllipse(b, 13, 13, 22, 22);
+                        g.FillEllipse(b, 12.5f, 12.5f, 23, 23);
                     }
                     using (Pen p = new Pen(bgSurface, 2f))
                     {
                         p.StartCap = LineCap.Round;
                         p.EndCap = LineCap.Round;
-                        g.DrawArc(p, 17, 19, 14, 7, 200, 140);
-                        g.DrawArc(p, 18.5f, 23.5f, 11, 5.5f, 200, 140);
+                        g.DrawArc(p, 17, 20.5f, 14, 7, 200, 140);
+                        g.DrawArc(p, 18.5f, 25, 11, 5.5f, 200, 140);
                     }
                 }
 
@@ -3343,7 +3344,7 @@ namespace SpotifyOverlay
         private string lastReportedBackendError = "";
         private readonly string debugLogPath;
         private const int MaxDebugLogBytes = 131072;
-        private const string AppVersion = "1.7.4";
+        private const string AppVersion = "1.7.5";
         private const string UpdateUrlPrefix = "https://github.com/stef-wef/Spotify-Lite/";
         private const string UpdateManifestUrl = "https://github.com/stef-wef/Spotify-Lite/raw/main/version.json";
         private const string TokenFileName = "d420a117a32841c2b3474932e49fb54b_token.json";
