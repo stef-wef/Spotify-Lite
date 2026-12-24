@@ -1,4 +1,4 @@
-Spotify Lite v1.7.9 - Ultra-leichter Musikplayer (~35 MB RAM)
+Spotify Lite v1.8.0 - Ultra-leichter Musikplayer (~35 MB RAM)
 =============================================================
 
 SO EINFACH GEHT'S (3 SCHRITTE):
@@ -39,5 +39,14 @@ FALLS KEIN TON KOMMT ODER LIEDER UEBERSPRINGEN:
 - Falls in der offiziellen Spotify-App "Lossless" aktiviert ist,
   stelle die Audioqualitaet bitte auf "Sehr hoch" um.
 - Rechtsklick aufs Tray-Symbol -> "Fehlerprotokoll oeffnen" fuer genaue Diagnose.
+
+- Drei Punkte -> "Hilfe, wenn kein Ton kommt..." zeigt zwei Loesungen.
+
+DEINSTALLIEREN:
+1. Drei Punkte -> "Beim Einschalten des PCs starten" ausschalten,
+   danach "Abmelden".
+2. Spotify Lite beenden (Rechtsklick aufs Symbol neben der Uhr).
+3. Den Ordner %LOCALAPPDATA%\SpotifyLite loeschen, dazu die
+   Verknuepfungen auf dem Desktop und im Startmenue.
 
 Viel Spass beim Musikhoeren!

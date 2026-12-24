@@ -401,7 +401,7 @@ namespace SpotifyOverlay
         private static readonly Tone textPrimary = Pair(0xFFF4F6F5, 0xFF141816);
         private static readonly Tone textMuted = Pair(0xFF9CA4A0, 0xFF4B534F);
         private static readonly Tone textMutedHover = Pair(0xFFB6BEBA, 0xFF363D39);
-        private static readonly Tone textDim = Pair(0xFF6E7672, 0xFF565E5A);
+        private static readonly Tone textDim = Pair(0xFF858D89, 0xFF565E5A);
         private static readonly Tone icon = Pair(0xFF7C8480, 0xFF78807C);
         private static readonly Tone track = Pair(0xFF2E3230, 0xFFD8DEDA);
         private static readonly Tone trackMini = Pair(0xFF3A3F3C, 0xFFD3D9D5);
@@ -3153,7 +3153,7 @@ namespace SpotifyOverlay
             b.PrimaryHoverBack = GdiHelpers.ShiftLightness(accent, Theme.Light ? -0.05f : 0.06f);
             b.PrimaryPressBack = GdiHelpers.ShiftLightness(accent, Theme.Light ? -0.09f : -0.07f);
             b.ForeActive = GdiHelpers.ContrastingForeground(accent);
-            if (result != DialogResult.None) b.Click += delegate { this.DialogResult = result; };
+            if (result != DialogResult.None) b.Click += delegate { Finish(result); };
             return Place(b, x, y, width, height);
         }
 
@@ -3196,9 +3196,12 @@ namespace SpotifyOverlay
             }
         }
 
-        private void Cancel()
+        private void Cancel() { Finish(DialogResult.Cancel); }
+
+        // A dialog that leaves the overlay usable (Show instead of ShowDialog) does not close by its result alone
+        public void Finish(DialogResult result)
         {
-            this.DialogResult = DialogResult.Cancel;
+            this.DialogResult = result;
             if (!this.Modal) this.Close();
         }
 
@@ -3555,7 +3558,7 @@ namespace SpotifyOverlay
         private string lastReportedBackendError = "";
         private readonly string debugLogPath;
         private const int MaxDebugLogBytes = 131072;
-        private const string AppVersion = "1.7.9";
+        private const string AppVersion = "1.8.0";
         private const string UpdateUrlPrefix = "https://github.com/stef-wef/Spotify-Lite/";
         private const string UpdateManifestUrl = "https://github.com/stef-wef/Spotify-Lite/raw/main/version.json";
         private const string TokenFileName = "d420a117a32841c2b3474932e49fb54b_token.json";
@@ -6345,6 +6348,10 @@ namespace SpotifyOverlay
             JavaScriptSerializer ser = new JavaScriptSerializer();
             for (int attempt = 0; attempt < 3; attempt++)
             {
+                // Asking during a pause only gets another refusal. A command must not come too late, a start may wait.
+                double pauseMs = (rateLimitUntilUtc - DateTime.UtcNow).TotalMilliseconds;
+                if (pauseMs > (transferIfInactive || forceRefresh ? LongestPauseMs : 15000)) break;
+                if (pauseMs > 0) System.Threading.Thread.Sleep((int)pauseMs + 300);
                 try
                 {
                     string devJson = ApiRequest("GET", "https://api.spotify.com/v1/me/player/devices", null);
@@ -7335,7 +7342,7 @@ namespace SpotifyOverlay
                     }
                     else
                     {
-                        PopulateList(all, header(0), showBack, failed ? Lang.T("Laden hat nicht geklappt, siehe Fehlerprotokoll", "Loading failed, see the error log") : emptyText);
+                        PopulateList(all, header(0), showBack, !HasWebToken() ? Lang.T("Nach dem Anmelden erscheint hier deine Musik", "Your music appears here after signing in") : failed ? Lang.T("Laden hat nicht geklappt, siehe Fehlerprotokoll", "Loading failed, see the error log") : emptyText);
                     }
                 });
             });
@@ -7359,7 +7366,7 @@ namespace SpotifyOverlay
             Dictionary<string, object> tracks = pl.ContainsKey("items") ? pl["items"] as Dictionary<string, object> : null;
             if (tracks == null && pl.ContainsKey("tracks")) tracks = pl["tracks"] as Dictionary<string, object>;
             string total = SafeStr(tracks, "total");
-            mi.Duration = total != "" ? total + Lang.T(" Titel", " songs") : "";
+            mi.Duration = total != "" ? total + Lang.T(" Titel", total == "1" ? " song" : " songs") : "";
             IList plImgs = pl.ContainsKey("images") ? pl["images"] as IList : null;
             if (plImgs != null && plImgs.Count > 0)
             {
@@ -8760,6 +8767,8 @@ namespace SpotifyOverlay
         private string wantedPlanned = "";                            // song whose end has been prepared (UI thread)
         private int wantedPlanGen = 0;
         private volatile bool wantedMoving = false;                   // the app is skipping right now
+        private volatile List<string> wantedOver = new List<string>(); // songs Spotify still has before the wanted one
+        private volatile List<string> wantedPassing = null;           // they are being passed: seen by a poll, but not played
 
         // UI thread, after a song was dropped at another place
         private void ApplyQueueOrder(List<MediaItem> order)
@@ -8794,6 +8803,7 @@ namespace SpotifyOverlay
             }
             wantedPlanned = "";
             wantedPlanGen++;
+            wantedPassing = null;
         }
 
         // UI thread, after every poll
@@ -8805,10 +8815,13 @@ namespace SpotifyOverlay
             if (songChanged)
             {
                 bool again;
+                List<string> over = wantedPassing;
                 lock (wantedLock)
                 {
                     if (wantedNext == null) return; // the background thread has just finished with it
-                    if (before != "") wantedGone.Add(before);
+                    if (before != "" && (over == null || !over.Contains(before))) wantedGone.Add(before);
+                    if (over != null && over.Contains(uri)) return; // only on the way to the wanted song, its turn comes later
+                    wantedPassing = null;
                     int at = wantedNext.FindIndex(delegate(MediaItem m) { return m.Uri == uri; });
                     if (at >= 0) wantedNext.RemoveAt(at);
                     again = at < 0 && wantedGone.Contains(uri);
@@ -8874,6 +8887,7 @@ namespace SpotifyOverlay
             string running;
             List<string> queue = ReadQueueUris(out running);
             string next = null;
+            wantedOver = new List<string>();
             lock (wantedLock)
             {
                 if (wantedNext == null) return 0;
@@ -8902,6 +8916,7 @@ namespace SpotifyOverlay
                 if (wantedNext.Count > 0) next = wantedNext[0].Uri;
                 int before = 0;
                 while (before < queue.Count && queue[before] != next && wantedGone.Contains(queue[before])) before++;
+                wantedOver = queue.GetRange(0, before);
                 if (next == null)
                 {
                     if (before == 0) wantedNext = null; // from here on Spotify's order is right again
@@ -8911,17 +8926,22 @@ namespace SpotifyOverlay
             }
             ApiRequestPatient("POST", AppendQueryParam("https://api.spotify.com/v1/me/player/queue?uri=" + Uri.EscapeDataString(next), "device_id", GetControlDeviceId()), null);
             System.Threading.Thread.Sleep(EngineAnswers ? 250 : 1300); // Spotify lists it only after a moment
-            return Math.Max(0, ReadQueueUris(out running).IndexOf(next));
+            queue = ReadQueueUris(out running);
+            int ahead = Math.Max(0, queue.IndexOf(next));
+            wantedOver = queue.GetRange(0, ahead);
+            return ahead;
         }
 
         // UI thread. Several songs in a row are passed silently.
         private void SkipSongs(int count)
         {
             wantedMoving = true;
+            wantedPassing = count > 1 ? wantedOver : null;
             bool hush = count > 1 && !isMuted && !otherDevicePlaying && chosenDeviceId == "" && DateTime.UtcNow >= rateLimitUntilUtc;
             float volume = volSlider.Value;
             RunAction(null, delegate
             {
+                bool through = false;
                 try
                 {
                     rapidSkipCount = 0;
@@ -8939,10 +8959,12 @@ namespace SpotifyOverlay
                         ApiRequestPatient("POST", url, null);
                         if (i < count - 1) System.Threading.Thread.Sleep(120);
                     }
+                    through = true;
                     System.Threading.Thread.Sleep(hush ? 350 : 200);
                 }
                 finally
                 {
+                    if (!through) wantedPassing = null; // stopped on the way: that song really plays now
                     if (hush)
                     {
                         RestoreHushedVolume();
@@ -10081,8 +10103,8 @@ namespace SpotifyOverlay
             {
                 bool login = !loginInProgress && HasCompleteLogin();
                 signIn.Text = loginInProgress ? Lang.T("Anmelden (Browser neu öffnen)", "Sign in (open the browser again)") : Lang.T("Anmelden", "Sign in");
-                signIn.Enabled = !login;
-                signOut.Enabled = !loginInProgress && (login || File.Exists(GetActiveTokenPath()) || File.Exists(GetActiveCredentialsPath())); // also an expired or half login
+                signIn.Visible = !login;
+                signOut.Visible = !loginInProgress && (login || File.Exists(GetActiveTokenPath()) || File.Exists(GetActiveCredentialsPath())); // also an expired or half login
                 normalSize.Visible = GdiHelpers.UiScale != NormalScale();
                 autostart.Checked = IsAutostartOn();
                 small.Checked = autoMini;
@@ -10130,19 +10152,19 @@ namespace SpotifyOverlay
         private bool Ask(string title, string text, string yes, string no) { return ThemedDialog.Ask(null, title, text, currentAccent, yes, no); }
         private void Tell(string title, string text) { ThemedDialog.Ask(null, title, text, currentAccent, "OK", null); }
 
-        private bool updateDialogOpen = false;
+        private ThemedDialog updateDialog = null;
 
         // Versions, what is new and the way of the download. zipUrl = "": this version is already the newest one.
         private void ShowUpdateDialog(string version, string notes, string zipUrl, string sha256)
         {
-            if (updateDialogOpen) return;
-            updateDialogOpen = true;
+            if (updateDialog != null) { updateDialog.Activate(); return; }
+            ThemedDialog dlg = null;
             try
             {
                 const int width = 430, left = ThemedDialog.Edge, wide = width - 2 * left;
                 bool newer = zipUrl != "";
                 Color accent = Theme.Accent(currentAccent);
-                using (ThemedDialog dlg = new ThemedDialog(newer ? Lang.T("Update verfügbar", "Update available") : Lang.T("Alles aktuell", "Up to date"), currentAccent, width, 200))
+                dlg = new ThemedDialog(newer ? Lang.T("Update verfügbar", "Update available") : Lang.T("Alles aktuell", "Up to date"), currentAccent, width, 200);
                 {
                     int y = ThemedDialog.ContentTop;
                     Label versions = dlg.AddText(newer ? AppVersion + "  →  " + version : "Version " + AppVersion, left, y, wide, 26, accent);
@@ -10210,16 +10232,22 @@ namespace SpotifyOverlay
                                     bar.Invalidate();
                                 });
                                 return true;
-                            }, delegate { if (!closed) dlg.DialogResult = DialogResult.Cancel; });
+                            }, delegate { if (!closed) dlg.Finish(DialogResult.Cancel); });
                         };
                     }
                     else dlg.ActiveControl = dlg.AddButton("OK", width - left - 100, y, 100, 34, true, DialogResult.OK);
                     dlg.SetHeight(y + 34 + 20);
-                    dlg.ShowDialog();
-                    closed = true;
+                    dlg.FormClosed += delegate { closed = true; updateDialog = null; };
+                    updateDialog = dlg;
+                    dlg.Show(); // the overlay stays usable meanwhile
                 }
             }
-            finally { updateDialogOpen = false; }
+            catch
+            {
+                updateDialog = null;
+                if (dlg != null) dlg.Dispose();
+                throw;
+            }
         }
 
         private static int CompareVersions(string a, string b)
@@ -10993,8 +11021,8 @@ namespace SpotifyOverlay
                         next();
                         return;
                     }
-                    showAccountDialog = false;
                     bool ok = HasCompleteLogin();
+                    if (ok) showAccountDialog = false; // cancelled: the next try has to ask for the account too
 
                     if (exitCode == -1073741515) // 0xC0000135: missing VC++ runtime DLL
                     {
@@ -11009,9 +11037,9 @@ namespace SpotifyOverlay
 
                     if (ok && phase2Ok)
                     {
+                        lblArtist.Text = Lang.T("Bereit • Klicke auf den Pfeil", "Ready • Click the arrow"); // until a song is known
                         SetPlayerButton("");
                         lblTrack.Text = "Spotify Lite";
-                        lblArtist.Text = Lang.T("Angemeldet, wähle einen Song", "Signed in, choose a song");
                         EnsureHiddenBackendRunning();
                         lblFooterStatus.Text = ReadyText();
                         cachedPlaylists.Clear();
@@ -11335,11 +11363,11 @@ namespace SpotifyOverlay
                 {
                     int code = p.ExitCode;
                     DebugLog("Soloist stopped right after the start, code " + code);
-                    if (code == SoloistExpired && (DateTime.UtcNow - soloistRenewedUtc).TotalMinutes > 10) // not in a circle, e.g. with a wrong date
+                    if (code == SoloistExpired && (DateTime.UtcNow - soloistRenewedUtc).TotalHours > 1) // never load it again and again
                     {
                         SafeUi(delegate { lblFooterStatus.Text = Lang.T("Soloist wird erneuert...", "Renewing Soloist..."); });
                         DownloadSoloist();
-                        soloistRenewedUtc = DateTime.UtcNow;
+                        soloistRenewedUtc = DateTime.UtcNow; // only after success: without internet it may be tried again
                         SafeUi(delegate { EnsureHiddenBackendRunning(); });
                         return;
                     }
@@ -11417,7 +11445,17 @@ namespace SpotifyOverlay
         {
             for (int i = 0; i < rounds && useSoloist; i++)
             {
-                if (!string.IsNullOrEmpty(EnsureSpotifyLiteDeviceId(false, true))) return true;
+                try
+                {
+                    // Waits out a rate limit: only a list without the device counts as an answer
+                    foreach (PlayDevice d in ReadDevices(ApiRequestPatient("GET", "https://api.spotify.com/v1/me/player/devices", null)))
+                    {
+                        if (!d.ThisPc) continue;
+                        lock (deviceLock) { cachedSpotifyLiteDeviceId = d.Id; cachedSpotifyLiteActive = d.Active; lastDeviceQueryUtc = DateTime.UtcNow; }
+                        return true;
+                    }
+                }
+                catch (Exception ex) { DebugLog("Looking for Soloist: " + ex.Message); }
                 System.Threading.Thread.Sleep(1500);
             }
             return false;
