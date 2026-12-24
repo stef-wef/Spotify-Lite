@@ -6772,7 +6772,7 @@ namespace SpotifyOverlay
         private void ApiControlAsync(string method, string url, byte fallbackKey)
         {
             // Spotify is holding back requests and one press is already waiting: do not pile up more of them
-            if (controlPending && DateTime.UtcNow < rateLimitUntilUtc) { ShowStatus(Lang.T("Spotify bremst kurz, gleich geht es weiter", "Spotify is slowing us down, just a moment")); return; }
+            if (controlPending && DateTime.UtcNow < rateLimitUntilUtc) { ShowStatus(Lang.T("Einen Moment, gleich geht es weiter", "Just a moment")); return; }
             if (wantedNext != null && url.EndsWith("/next", StringComparison.Ordinal))
             {
                 StopAppRepeat();
@@ -7159,7 +7159,7 @@ namespace SpotifyOverlay
                 SafeUi(delegate
                 {
                     if (gen == viewGeneration && listLoading && trackList.Items.Count == 0 && DateTime.UtcNow < rateLimitUntilUtc)
-                        trackList.ClearItems(Lang.T("Spotify bremst gerade, die Liste folgt gleich...", "Spotify is slowing us down, the list follows..."));
+                        trackList.ClearItems(Lang.T("Einen Moment, die Liste lädt gleich...", "One moment, the list is loading..."));
                 });
             });
 
@@ -7494,7 +7494,7 @@ namespace SpotifyOverlay
             double waitMs = (rateLimitUntilUtc - DateTime.UtcNow).TotalMilliseconds;
             if (waitMs > 0)
             {
-                SetListTitle(Lang.T("Spotify bremst gerade, Suche folgt gleich...", "Spotify is slowing us down, search follows..."));
+                SetListTitle(Lang.T("Einen Moment, Suche lädt gleich...", "One moment, searching..."));
                 StartSearchTimer((int)Math.Min(30000, waitMs) + 300);
                 return;
             }
@@ -8101,7 +8101,7 @@ namespace SpotifyOverlay
                     DebugLog("Action failed: HTTP " + code + " " + ex.Message);
                     msg = code == 404 ? Lang.T("Es läuft nichts. Starte zuerst einen Song.", "Nothing is playing. Start a song first.")
                         : code == 403 ? Lang.T("Spotify erlaubt das hier nicht", "Spotify does not allow this here")
-                        : code == 429 ? Lang.T("Spotify bremst gerade. Bitte gleich nochmal.", "Spotify is slowing us down. Please try again.")
+                        : code == 429 ? Lang.T("Bitte gleich nochmals versuchen", "Please try again in a moment")
                         : Lang.T("Hat nicht geklappt, siehe Fehlerprotokoll", "That did not work, see the error log");
                 }
                 if (msg != null) SafeUi(delegate { ShowStatus(msg); });
@@ -9098,7 +9098,7 @@ namespace SpotifyOverlay
                         DebugLog("Device menu: HTTP " + code + " " + ex.Message);
                         if (code == 429) wait = Math.Max(500, (rateLimitUntilUtc - DateTime.UtcNow).TotalMilliseconds + 300);
                     }
-                    SafeUi(delegate { if (gen == deviceMenuGen && !m.IsDisposed) RefillDeviceMenu(m, Lang.T("Spotify antwortet noch nicht...", "Waiting for Spotify...")); });
+                    SafeUi(delegate { if (gen == deviceMenuGen && !m.IsDisposed) RefillDeviceMenu(m, Lang.T("Einen Moment, Geräte laden gleich...", "One moment, loading devices...")); });
                     DateTime next = DateTime.UtcNow.AddMilliseconds(wait);
                     while (gen == deviceMenuGen && DateTime.UtcNow < next) System.Threading.Thread.Sleep(100);
                 }
