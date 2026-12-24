@@ -1,6 +1,6 @@
 {
-  "version": "1.7.2",
-  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/75344e12da20381731dcd7de055d2d1241cebaa8/release/Spotify_Lite.zip",
-  "sha256": "f305ed79a81301e902c782c98b34f4f9b7a8f4750d8ed1b6e023edd8ac2e52fd",
-  "notes": "Songklick, Pause und Weiter reagieren sofort. Mit Soloist gehen sie direkt an den Player, auch wenn Spotify Befehle gerade abweist. Mit dem normalen Player wartet die App nur noch so lange, wie Spotify es verlangt."
+  "version": "1.7.3",
+  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/93258370c2bb7d96b14b21651ac347d796006e65/release/Spotify_Lite.zip",
+  "sha256": "105b410b03e1f13ce7ccf2f9b4bcba90b06ff316dfe777c5f7393cf4609a356d",
+  "notes": "Das Widget bleibt ausgeklappt, wenn man es schon beim Aufklappen verschiebt."
 }
