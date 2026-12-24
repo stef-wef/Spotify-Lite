@@ -1,7 +1,7 @@
 {
-  "version": "1.7.4",
-  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/9b835eccdd822024d065af48cf66c1749feeccb5/release/Spotify_Lite.zip",
-  "sha256": "60c1534a631977ae6a1da9fdccde52627d8d9d1817ec2523b9dff74b4e50783f",
-  "notes": "• Update-Fenster mit allen Neuerungen und Ladebalken\n• Playlists: Klick aufs Cover spielt sie ab, Klick daneben öffnet sie\n• Suche als Lupe, modernere Schrift\n• Klarere Namen: „Ähnliche Songs“ statt Autoplay, „Beim Einschalten des PCs starten“\n• Englisch auf PCs, die nicht auf Deutsch eingestellt sind\n• Braucht weniger Arbeitsspeicher",
-  "notes_en": "• Update window with everything that is new and a progress bar\n• Playlists: a click on the cover plays it, a click next to it opens it\n• Search is now a magnifier, more modern font\n• Clearer names: “Similar songs” instead of Autoplay, “Start when the PC turns on”\n• English on PCs that are not set to German\n• Needs less memory"
+  "version": "1.7.5",
+  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/9fe8fda2038cbe91475450f6ae89dcd57b2cd00c/release/Spotify_Lite.zip",
+  "sha256": "8f83050bf1fc28f8237682e89fd388450b115e24643ab156b8c0beaccb389c46",
+  "notes": "• Logo in der kleinen Ansicht sitzt genau in der Mitte\n• Update-Fenster mit allen Neuerungen und Ladebalken\n• Playlists: Klick aufs Cover spielt sie ab, Klick daneben öffnet sie\n• Suche als Lupe, modernere Schrift\n• Klarere Namen: „Ähnliche Songs“ statt Autoplay, „Beim Einschalten des PCs starten“\n• Englisch auf PCs, die nicht auf Deutsch eingestellt sind\n• Braucht weniger Arbeitsspeicher",
+  "notes_en": "• The logo in the small view is centred\n• Update window with everything that is new and a progress bar\n• Playlists: a click on the cover plays it, a click next to it opens it\n• Search is now a magnifier, more modern font\n• Clearer names: “Similar songs” instead of Autoplay, “Start when the PC turns on”\n• English on PCs that are not set to German\n• Needs less memory"
 }
