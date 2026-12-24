@@ -1,6 +1,6 @@
 {
-  "version": "1.7.0",
-  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/ee21c095c05f1a1c6665ee2d316164e73520f394/release/Spotify_Lite.zip",
-  "sha256": "282777de4242be53bb351ba5ffc0ee906d9ae6ce95eaace3b502f8a0bb9b2297",
-  "notes": "Neu: Anmelden und Abmelden bei den drei Punkten, heller Modus, Grösse an einer Ecke ziehen, Lautstärke mit dem Mausrad, Suche schon beim Tippen, auch nach Playlists, Lupe in jeder Playlist, Warteschlange mit der Maus umsortieren, schönere Menüs und Animationen. Bei Songs ohne Ton hilft ein neuer Eintrag im Menü."
+  "version": "1.7.1",
+  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/b8c6a7bf56669f95ef61c0eae4cca8b230101019/release/Spotify_Lite.zip",
+  "sha256": "a207cb3c2a5b29acba8eebeb6a466932c24eaea9c89258a28b005826d6541e26",
+  "notes": "Heller Modus mit kräftigeren Farben, flüssigeres Scrollen und stabilere Verbindung. Nach dem Abmelden bleibt nichts vom alten Konto übrig. Weiter direkt nach einem Songwechsel wiederholt den Song nicht mehr. Kurze Aussetzer von Spotify werden richtig angezeigt."
 }
