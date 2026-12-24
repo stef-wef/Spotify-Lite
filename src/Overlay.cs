@@ -6055,14 +6055,18 @@ namespace SpotifyOverlay
         private volatile string accountProduct = "";
 
         private const string RefusedFooter = "Spotify gibt Songs für dieses Konto nicht frei";
+        private const string BusyFooter = "Spotify hatte kurz einen Aussetzer";
 
         // Names the reason found in the engine log instead of listing every possible one
         private static string ExplainSkipping(string[] log, string product, out string footer)
         {
-            bool refused = false, timeout = false, isExplicit = false;
+            bool refused = false, busy = false, timeout = false, isExplicit = false;
             for (int i = 0; i < log.Length; i++)
             {
-                refused |= log[i].IndexOf("error audio key", StringComparison.OrdinalIgnoreCase) >= 0;
+                // "0 2" is a short failure of the service that passes by itself; "0 1" is a no for this account
+                bool isBusy = log[i].IndexOf("error audio key 0 2", StringComparison.OrdinalIgnoreCase) >= 0;
+                busy |= isBusy;
+                refused |= !isBusy && log[i].IndexOf("error audio key", StringComparison.OrdinalIgnoreCase) >= 0;
                 timeout |= log[i].IndexOf("key response timeout", StringComparison.OrdinalIgnoreCase) >= 0;
                 isExplicit |= log[i].IndexOf("which client setting forbids", StringComparison.OrdinalIgnoreCase) >= 0;
             }
@@ -6073,9 +6077,13 @@ namespace SpotifyOverlay
                 return "Spotify gibt die Songs für dieses Konto nicht zum Abspielen frei (Audio-Key abgelehnt). Darum werden sie ohne Ton übersprungen.\n\n"
                     + "Tarif dieses Kontos: " + (product == "" ? "unbekannt" : product) + "\n\n"
                     + (premium
-                        ? "Spotify schaltet die Technik der Standard-Engine nach und nach ab und lässt sie nur noch für einen Teil der Konten zu.\n\n"
-                            + "Lösung: Soloist, der offizielle Player von Spotify, als zweite Engine. Das Einrichten dauert ein paar Minuten."
+                        ? "Spotify lässt den eingebauten Player nur noch für einen Teil der Konten zu. Es gibt eine Lösung, mit der du trotzdem Musik hörst."
                         : "Zum Abspielen braucht das Konto Spotify Premium.");
+            }
+            if (busy)
+            {
+                footer = BusyFooter;
+                return "";
             }
             if (timeout)
             {
@@ -6151,6 +6159,7 @@ namespace SpotifyOverlay
                 SafeUi(delegate
                 {
                     lblFooterStatus.Text = footer;
+                    if (footer == BusyFooter) return; // passes by itself, not worth a window
                     if (!audioErrorDialogShown)
                     {
                         audioErrorDialogShown = true;
@@ -8045,11 +8054,18 @@ namespace SpotifyOverlay
         // Background thread. Makes sure that the wanted song comes next and returns how many others are still before it.
         private int PrepareWantedNext()
         {
-            List<string> queue = ReadQueueUris();
+            string running;
+            List<string> queue = ReadQueueUris(out running);
             string next = null;
             lock (wantedLock)
             {
                 if (wantedNext == null) return 0;
+                if (running != "" && wantedNext.Count > 0 && wantedNext[0].Uri == running)
+                {
+                    // It has just started by itself and no poll has seen it yet; otherwise it would play twice
+                    wantedNext.RemoveAt(0);
+                    wantedGone.Add(running);
+                }
                 lock (autoplayLock)
                 {
                     foreach (MediaItem m in pendingAutoplay)
@@ -8078,7 +8094,7 @@ namespace SpotifyOverlay
             }
             ApiRequestPatient("POST", AppendQueryParam("https://api.spotify.com/v1/me/player/queue?uri=" + Uri.EscapeDataString(next), "device_id", GetControlDeviceId()), null);
             System.Threading.Thread.Sleep(1300); // Spotify lists it only after a moment
-            return Math.Max(0, ReadQueueUris().IndexOf(next));
+            return Math.Max(0, ReadQueueUris(out running).IndexOf(next));
         }
 
         // UI thread. Several songs in a row are passed silently.
@@ -8143,11 +8159,12 @@ namespace SpotifyOverlay
             }
         }
 
-        private List<string> ReadQueueUris()
+        private List<string> ReadQueueUris(out string running)
         {
             List<string> uris = new List<string>();
             string json = ApiRequestPatient("GET", "https://api.spotify.com/v1/me/player/queue", null);
             Dictionary<string, object> root = string.IsNullOrEmpty(json) ? null : NewSerializer().Deserialize<Dictionary<string, object>>(json);
+            running = root != null && root.ContainsKey("currently_playing") ? SafeStr(root["currently_playing"] as Dictionary<string, object>, "uri") : "";
             IList queue = root != null && root.ContainsKey("queue") ? root["queue"] as IList : null;
             for (int i = 0; queue != null && i < queue.Count; i++) uris.Add(SafeStr(queue[i] as Dictionary<string, object>, "uri"));
             return uris;
