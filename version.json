@@ -1,6 +1,6 @@
 {
-  "version": "1.6.7",
-  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/9d87c2ac355bb4b4012afde335180fc46eca70e5/release/Spotify_Lite.zip",
-  "sha256": "4b7b518fce3a7bfcfea37adf97906eaae9c8c2faeba9b883ae02a081f7a4d875",
-  "notes": "Das Aus- und Einklappen läuft jetzt weich, ohne Sprung am Anfang: Die Einträge gleiten nacheinander herein. Klappt nach oben und nach unten."
+  "version": "1.7.0",
+  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/ee21c095c05f1a1c6665ee2d316164e73520f394/release/Spotify_Lite.zip",
+  "sha256": "282777de4242be53bb351ba5ffc0ee906d9ae6ce95eaace3b502f8a0bb9b2297",
+  "notes": "Neu: Anmelden und Abmelden bei den drei Punkten, heller Modus, Grösse an einer Ecke ziehen, Lautstärke mit dem Mausrad, Suche schon beim Tippen, auch nach Playlists, Lupe in jeder Playlist, Warteschlange mit der Maus umsortieren, schönere Menüs und Animationen. Bei Songs ohne Ton hilft ein neuer Eintrag im Menü."
 }
