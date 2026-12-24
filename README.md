@@ -2,7 +2,7 @@
 
 > **Direkt herunterladen, entpacken, installieren — fertig!**
 >
-> ### 👉 [Spotify_Lite.zip herunterladen (v1.7.9)](https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip)
+> ### 👉 [Spotify_Lite.zip herunterladen (v1.8.0)](https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip)
 
 Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB beim offiziellen Desktop-Client). Läuft komplett ohne Browser/GPU-Last mit unsichtbarem Player im Hintergrund.
 
@@ -59,11 +59,21 @@ Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB be
 
 ## Fehlerbehebung (falls kein Ton / Songs überspringen)
 
+Am schnellsten hilft im Menü `⋯` der Punkt **`Hilfe, wenn kein Ton kommt...`**. Spotify sperrt den eingebauten Player für einen Teil der Konten, dort stehen zwei Wege, mit denen trotzdem Musik läuft.
+
 1. **Spotify Premium prüfen:** Spotify erlaubt Audio-Streaming über Drittanbieter-Engines nur mit einem aktiven **Spotify Premium** Account.
 2. **Lossless-Qualität deaktivieren:** Falls in der offiziellen Spotify-App (Handy/Desktop) **Lossless** aktiviert ist, bitte auf **Sehr hoch (320 kbit/s)** umstellen — sonst kann Spotify die Audio-Entschlüsselung ablehnen und Lieder werden nach wenigen Sekunden übersprungen.
 3. **Windows-Audioformat:** In den Windows Sound-Einstellungen *(Geräteeigenschaften → Erweitert)* **16-Bit / 44100 Hz** oder **48000 Hz** wählen, falls der Player das Gerät ablehnt.
 4. **Ad-Blocker / Pi-hole / VPN:** Sicherstellen, dass `*.spotify.com` (insbesondere `ap-*.spotify.com` und `spclient.spotify.com`) nicht blockiert wird.
 5. **Fehlerprotokoll öffnen:** Rechtsklick aufs Tray-Symbol → **`Fehlerprotokoll öffnen`** und bei Bedarf teilen — enthält keine Passwörter oder Login-Tokens.
+
+---
+
+## Deinstallieren
+
+1. Im Menü `⋯` **`Beim Einschalten des PCs starten`** ausschalten, danach **`Abmelden`**
+2. Spotify Lite beenden *(Rechtsklick auf das Tray-Symbol)*
+3. Den Ordner `%LOCALAPPDATA%\SpotifyLite` und die Verknüpfungen auf dem Desktop und im Startmenü löschen
 
 ---
 
