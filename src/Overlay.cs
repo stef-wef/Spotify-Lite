@@ -5528,6 +5528,7 @@ namespace SpotifyOverlay
                     req.ContentType = "application/x-www-form-urlencoded";
                     req.ContentLength = bodyBytes.Length;
                     req.Timeout = 8000;
+                    req.ReadWriteTimeout = 8000;
                     using (Stream st = req.GetRequestStream()) st.Write(bodyBytes, 0, bodyBytes.Length);
 
                     string respJson;
@@ -5717,6 +5718,7 @@ namespace SpotifyOverlay
             req.Method = method;
             req.Headers.Add("Authorization", "Bearer " + token);
             req.Timeout = 6000;
+            req.ReadWriteTimeout = 8000; // default 5 minutes: a stalled answer would stop all polling that long
 
             if (jsonBody != null)
             {
