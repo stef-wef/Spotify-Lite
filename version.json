@@ -1,7 +1,7 @@
 {
-  "version": "1.8.1",
-  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/6cd8efe3becd0245e8b1c0e923a8b2acf773a373/release/Spotify_Lite.zip",
-  "sha256": "2bf65e3307422bd35c8923903b3ec372bb974fb2facaf5842c4173e8414f6df2",
-  "notes": "• Lautstärke-Regler: folgt der Maus jetzt flüssig und ist breiter\n• Heller Modus: Lautstärke-Regler und Fortschrittsbalken sind deutlich zu sehen",
-  "notes_en": "• Volume slider: follows the mouse smoothly now and is wider\n• Light mode: the volume slider and the progress bar are clearly visible"
+  "version": "1.8.2",
+  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/4faf828500a6eb65b282ab6ecd0c6fa4a2f9695f/release/Spotify_Lite.zip",
+  "sha256": "4547c46b508b49e36be4e382a9d6e199faea69703cde4890d95d7408f04ebd7c",
+  "notes": "• Startet schneller und braucht im Betrieb deutlich weniger Rechenleistung\n• Farbwechsel beim Songwechsel und Scrollen sind flüssiger\n• Dunkler Modus: blaue, rote und lila Farben sind besser lesbar\n• Lange Songs: Die Zeiten neben dem Balken sind ganz zu sehen\n• Behoben: Rechtsklick löste Knöpfe aus, Stummschalten ging manchmal verloren, der Sleep-Timer stoppte mitten im Song\n• Viele kleine Korrekturen",
+  "notes_en": "• Starts faster and needs far less computing power while running\n• Color change between songs and scrolling are smoother\n• Dark mode: blue, red and purple colors are easier to read\n• Long songs: the times next to the bar are fully visible\n• Fixed: a right click triggered buttons, muting was sometimes lost, the sleep timer stopped in the middle of a song\n• Many small corrections"
 }
