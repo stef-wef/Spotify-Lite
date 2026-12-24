@@ -3204,12 +3204,15 @@ namespace SpotifyOverlay
         private DateTime lastAutoRestartUtc = DateTime.MinValue;
         private readonly object logLock = new object();
         private readonly object tokenRefreshLock = new object();
+        private readonly object tokenFileLock = new object(); // held only for reading or writing, never during a request
+        private volatile int accountGeneration = 0; // bumped on signing out: answers for the old account no longer count
         private readonly object deviceLock = new object();
         private string cachedSpotifyLiteDeviceId = "";
         private bool cachedSpotifyLiteActive = false;
         private DateTime lastDeviceQueryUtc = DateTime.MinValue;
         private string activeDeviceName = "";
-        private bool accountTierChecked = false;
+        private volatile bool accountTierChecked = false;
+        private DateTime accountRetryUtc = DateTime.MinValue;
         private bool nonPremiumWarned = false;
         private bool audioErrorDialogShown = false;
         private string lastObservedTrackUri = "";
@@ -5398,7 +5401,7 @@ namespace SpotifyOverlay
             try
             {
                 if (loginExpired || string.IsNullOrEmpty(p) || !File.Exists(p)) return false;
-                string json = File.ReadAllText(p, Encoding.UTF8);
+                string json = ReadTokenFile(p);
                 JavaScriptSerializer ser = new JavaScriptSerializer();
                 Dictionary<string, object> dict = ser.Deserialize<Dictionary<string, object>>(json);
                 if (dict == null) return false;
@@ -5461,13 +5464,50 @@ namespace SpotifyOverlay
             return null;
         }
 
+        private string ReadTokenFile(string path)
+        {
+            lock (tokenFileLock) return File.ReadAllText(path, Encoding.UTF8);
+        }
+
+        private bool TokenFileHolds(string path, string refreshToken)
+        {
+            if (!File.Exists(path)) return false;
+            return SafeStr(new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTokenFile(path)), "refresh_token") == refreshToken;
+        }
+
+        // Saves a refreshed token. False if the login it belongs to is gone: somebody signed out or changed the account
+        // during the request. Losing the new token would end the login, so a file that is in use is tried again.
+        private bool ReplaceTokenFile(string path, string usedRefreshToken, string json)
+        {
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    lock (tokenFileLock)
+                    {
+                        if (!TokenFileHolds(path, usedRefreshToken)) return false;
+                        string tmpPath = path + ".tmp";
+                        File.WriteAllText(tmpPath, json, new UTF8Encoding(false));
+                        File.Copy(tmpPath, path, true);
+                        try { File.Delete(tmpPath); } catch { }
+                        return true;
+                    }
+                }
+                catch (IOException)
+                {
+                    if (attempt == 5) throw;
+                }
+                System.Threading.Thread.Sleep(100);
+            }
+        }
+
         private string ReadAccessToken()
         {
             string tokenPath = FindTokenFilePath();
             if (string.IsNullOrEmpty(tokenPath)) return null;
             try
             {
-                string json = File.ReadAllText(tokenPath, Encoding.UTF8);
+                string json = ReadTokenFile(tokenPath);
                 JavaScriptSerializer ser = new JavaScriptSerializer();
                 Dictionary<string, object> dict = ser.Deserialize<Dictionary<string, object>>(json);
                 if (dict == null) return null;
@@ -5504,7 +5544,7 @@ namespace SpotifyOverlay
                     if (File.Exists(tokenPath))
                     {
                         JavaScriptSerializer checkSer = new JavaScriptSerializer();
-                        Dictionary<string, object> cur = checkSer.Deserialize<Dictionary<string, object>>(File.ReadAllText(tokenPath, Encoding.UTF8));
+                        Dictionary<string, object> cur = checkSer.Deserialize<Dictionary<string, object>>(ReadTokenFile(tokenPath));
                         DateTime curExp;
                         if (cur != null && DateTime.TryParse(SafeStr(cur, "expires_at"), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out curExp))
                         {
@@ -5560,10 +5600,11 @@ namespace SpotifyOverlay
                     tokenObj["refresh_token"] = newRefresh;
                     tokenObj["scope"] = newScope;
 
-                    string tmpPath = tokenPath + ".tmp";
-                    File.WriteAllText(tmpPath, ser.Serialize(tokenObj), new UTF8Encoding(false));
-                    File.Copy(tmpPath, tokenPath, true);
-                    try { File.Delete(tmpPath); } catch { }
+                    if (!ReplaceTokenFile(tokenPath, refreshToken, ser.Serialize(tokenObj)))
+                    {
+                        DebugLog("Refreshed token dropped: signed out or another account meanwhile.");
+                        return null;
+                    }
 
                     DebugLog("Web API token refreshed successfully (expires_in=" + expiresIn + "s).");
                     return newAccess;
@@ -5572,7 +5613,7 @@ namespace SpotifyOverlay
                 {
                     int code;
                     string body = ReadWebExceptionDetails(ex as WebException, out code);
-                    if (code == 400 && body.IndexOf("invalid_grant", StringComparison.OrdinalIgnoreCase) >= 0)
+                    if (code == 400 && body.IndexOf("invalid_grant", StringComparison.OrdinalIgnoreCase) >= 0 && TokenFileHolds(tokenPath, refreshToken))
                     {
                         loginExpired = true; // Spotify ended this login: the button turns into "Login"
                     }
@@ -5589,7 +5630,7 @@ namespace SpotifyOverlay
             try
             {
                 JavaScriptSerializer ser = new JavaScriptSerializer();
-                Dictionary<string, object> dict = ser.Deserialize<Dictionary<string, object>>(File.ReadAllText(tokenPath, Encoding.UTF8));
+                Dictionary<string, object> dict = ser.Deserialize<Dictionary<string, object>>(ReadTokenFile(tokenPath));
                 if (dict == null) return null;
                 return RefreshWebApiToken(tokenPath, SafeStr(dict, "refresh_token"), SafeStr(dict, "scope"), rejectedToken);
             }
@@ -5926,17 +5967,21 @@ namespace SpotifyOverlay
 
         private void CheckAccountTierAsync()
         {
-            if (accountTierChecked) return;
+            if (accountTierChecked || DateTime.UtcNow < accountRetryUtc) return;
             accountTierChecked = true;
+            accountRetryUtc = DateTime.UtcNow.AddSeconds(30);
+            int account = accountGeneration;
             Task.Run(delegate
             {
+                bool answered = false;
                 try
                 {
                     string json = ApiRequest("GET", "https://api.spotify.com/v1/me", null);
                     if (string.IsNullOrEmpty(json)) return;
                     JavaScriptSerializer ser = new JavaScriptSerializer();
                     Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(json);
-                    if (root == null) return;
+                    if (root == null || account != accountGeneration) return;
+                    answered = true;
                     string product = SafeStr(root, "product");
                     string country = SafeStr(root, "country");
                     userId = SafeStr(root, "id");
@@ -5964,7 +6009,12 @@ namespace SpotifyOverlay
                 catch (Exception ex)
                 {
                     DebugLog("Account tier check failed: " + ex.Message);
+                    int code;
+                    ReadWebExceptionDetails(ex as WebException, out code);
+                    answered = code >= 400 && code < 500 && code != 401 && code != 429; // a clear no
                 }
+                // E.g. no network yet right after Windows has started: a later poll asks again
+                if (!answered && account == accountGeneration) accountTierChecked = false;
             });
         }
 
@@ -6875,6 +6925,7 @@ namespace SpotifyOverlay
 
             if (pollInFlight || DateTime.UtcNow < rateLimitUntilUtc) return;
             pollInFlight = true;
+            int account = accountGeneration;
 
             Task.Run(delegate
             {
@@ -7039,6 +7090,11 @@ namespace SpotifyOverlay
 
                     SafeUi(delegate
                     {
+                        if (account != accountGeneration)
+                        {
+                            if (loadedArt != null) { loadedArt.Dispose(); lastArtUrl = ""; }
+                            return;
+                        }
                         bool songChanged = uri != currentTrackUri;
                         bool songEnded = SongLeftMs() < 2500;
                         string uriBefore = currentTrackUri;
@@ -9464,7 +9520,7 @@ namespace SpotifyOverlay
                 string cacheDir = GetActiveCacheDir();
                 if (!Directory.Exists(cacheDir)) Directory.CreateDirectory(cacheDir);
                 string tokenPath = GetActiveTokenPath();
-                File.WriteAllText(tokenPath, ser.Serialize(tokenObj), new UTF8Encoding(false));
+                lock (tokenFileLock) File.WriteAllText(tokenPath, ser.Serialize(tokenObj), new UTF8Encoding(false));
                 loginExpired = false;
                 return true;
             }
@@ -9595,6 +9651,7 @@ namespace SpotifyOverlay
             loginInProgress = true;
             loginCancelRequested = false;
             accountTierChecked = false;
+            accountRetryUtc = DateTime.MinValue;
             nonPremiumWarned = false;
             audioErrorDialogShown = false;
             lblTrack.Text = "Spotify Lite";
@@ -9731,7 +9788,7 @@ namespace SpotifyOverlay
                 string cacheDir = GetActiveCacheDir();
                 string tok = Path.Combine(cacheDir, TokenFileName);
                 string creds = Path.Combine(cacheDir, "credentials.json");
-                if (File.Exists(tok)) File.Delete(tok);
+                lock (tokenFileLock) { if (File.Exists(tok)) File.Delete(tok); }
                 if (File.Exists(creds)) File.Delete(creds);
             }
             catch { }
@@ -9742,6 +9799,37 @@ namespace SpotifyOverlay
             searchCache.Clear();
             activeSearch = null;
             cachedSpotifyLiteDeviceId = "";
+            ForgetAccount();
+        }
+
+        // UI thread. Nothing of the old account may stay on the screen or arrive late.
+        private void ForgetAccount()
+        {
+            accountGeneration++;
+            autoplayGeneration++;
+            userId = "";
+            accountProduct = "";
+            chosenDeviceId = "";
+            playlistsLoadedUtc = DateTime.MinValue;
+            likedLoadedUtc = DateTime.MinValue;
+            pickFromItems = null;
+            pickFromRest = null;
+            lock (autoplayLock)
+            {
+                pendingAutoplay = new List<MediaItem>();
+                pendingAutoplaySeed = "";
+                userQueued.Clear();
+            }
+            StopAppRepeat();
+            ForgetWantedOrder();
+
+            isPlaying = false; // otherwise the progress bar runs on
+            btnPlay.Glyph = "▶";
+            btnPlay.Invalidate();
+            viewGeneration++;
+            activeTab = "playlists";
+            UpdateTabStyles();
+            PopulateList(new List<MediaItem>(), "Deine Playlists", false, "");
         }
 
         // --- Second engine: Soloist, the official headless player from Spotify ---
