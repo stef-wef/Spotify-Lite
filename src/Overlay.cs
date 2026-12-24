@@ -39,6 +39,7 @@ namespace SpotifyOverlay
         static void Main(string[] args)
         {
             try { SetProcessDPIAware(); } catch { }
+            GdiHelpers.ReadSystemScale();
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // TLS 1.2
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -96,8 +97,23 @@ namespace SpotifyOverlay
 
     internal static class GdiHelpers
     {
-        public static float UiScale = 1f; // overlay size chosen by the user
+        public static float SystemScale = 1f; // "Scale" in the Windows display settings: 2 for 200 %
+        public static float UiScale = 1f; // SystemScale times the overlay size chosen by the user
         public static int S(int v) { return (int)Math.Round(v * UiScale); }
+
+        public static void ReadSystemScale()
+        {
+            try { using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) SystemScale = Math.Max(1f, g.DpiX / 96f); }
+            catch { }
+        }
+
+        // Points for a screen without scaling. Pixels as the unit, because Windows makes fonts in points
+        // bigger by itself, and only the fonts: they would no longer fit into the overlay.
+        public static Font MakeFont(string family, float points, FontStyle style) { return MakeFont(family, points, style, UiScale); }
+        public static Font MakeFont(string family, float points, FontStyle style, float scale)
+        {
+            return new Font(family, points * scale * 96f / 72f, style, GraphicsUnit.Pixel);
+        }
 
         public static GraphicsPath CreateRoundRect(RectangleF r, float radius)
         {
@@ -1750,10 +1766,10 @@ namespace SpotifyOverlay
         private void CreateFonts()
         {
             float f = GdiHelpers.UiScale;
-            fontTitle = new Font(Typeface.Strong, 9.2f * f, FontStyle.Bold);
-            fontSubtitle = new Font(Typeface.Text, 8.1f * f, FontStyle.Regular);
-            fontDuration = new Font(Typeface.Text, 8.2f * f, FontStyle.Regular);
-            fontEmpty = new Font(Typeface.Text, 9.0f * f, FontStyle.Regular);
+            fontTitle = GdiHelpers.MakeFont(Typeface.Strong, 9.2f, FontStyle.Bold);
+            fontSubtitle = GdiHelpers.MakeFont(Typeface.Text, 8.1f, FontStyle.Regular);
+            fontDuration = GdiHelpers.MakeFont(Typeface.Text, 8.2f, FontStyle.Regular);
+            fontEmpty = GdiHelpers.MakeFont(Typeface.Text, 9.0f, FontStyle.Regular);
         }
 
         // After a change of GdiHelpers.UiScale
@@ -2730,18 +2746,21 @@ namespace SpotifyOverlay
     // --- Look of all menus, in dark and light mode ---
     internal class DarkMenuRenderer : ToolStripRenderer
     {
-        private static readonly Font menuFont = new Font(Typeface.Text, 9.5f); // shared by all menus, never disposed
+        private static readonly Font menuFont = GdiHelpers.MakeFont(Typeface.Text, 9.5f, FontStyle.Regular, GdiHelpers.SystemScale); // shared by all menus, never disposed
+
+        private static float M { get { return GdiHelpers.SystemScale; } }
+        private static int Px(int v) { return (int)Math.Round(v * M); }
 
         // Once for each menu and submenu, before items are added
         public static void Prepare(ToolStripDropDownMenu m)
         {
             m.Renderer = new DarkMenuRenderer();
             m.Font = menuFont;
-            m.Padding = new Padding(1, 5, 1, 5);
+            m.Padding = new Padding(1, Px(5), 1, Px(5));
             m.BackColor = Theme.MenuBack;
             m.ItemAdded += delegate(object s, ToolStripItemEventArgs e)
             {
-                if (e.Item is ToolStripMenuItem) e.Item.Padding = new Padding(0, 5, 0, 5);
+                if (e.Item is ToolStripMenuItem) e.Item.Padding = new Padding(0, Px(5), 0, Px(5));
             };
             bool rounded = false;
             m.HandleCreated += delegate { rounded = WindowLook.Round(m.Handle, Theme.RowBorder); };
@@ -2750,7 +2769,7 @@ namespace SpotifyOverlay
                 m.BackColor = Theme.MenuBack;
                 if (m.IsHandleCreated) rounded = WindowLook.Round(m.Handle, Theme.RowBorder);
             };
-            m.Opened += delegate { if (!rounded) WindowLook.CutCorners(m, 8f); };
+            m.Opened += delegate { if (!rounded) WindowLook.CutCorners(m, 8f * M); };
         }
 
         protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
@@ -2762,7 +2781,7 @@ namespace SpotifyOverlay
         {
             if (e.ToolStrip.Region == null) return; // Windows draws it
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(0.5f, 0.5f, e.ToolStrip.Width - 1f, e.ToolStrip.Height - 1f), 8f))
+            using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(0.5f, 0.5f, e.ToolStrip.Width - 1f, e.ToolStrip.Height - 1f), 8f * M))
             using (Pen p = new Pen(Theme.RowBorder, 1f)) e.Graphics.DrawPath(p, path);
         }
 
@@ -2770,14 +2789,14 @@ namespace SpotifyOverlay
         {
             if (!e.Item.Enabled || !(e.Item.Selected || e.Item.Pressed)) return;
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(5f, 1f, e.Item.Width - 10f, e.Item.Height - 2f), 6f))
+            using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(5f * M, 1f, e.Item.Width - 10f * M, e.Item.Height - 2f), 6f * M))
             using (SolidBrush b = new SolidBrush(Theme.MenuHover)) e.Graphics.FillPath(b, path);
         }
 
         protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
         {
             int y = e.Item.Height / 2;
-            using (Pen p = new Pen(Theme.RowBorder, 1f)) e.Graphics.DrawLine(p, 12, y, e.Item.Width - 13, y);
+            using (Pen p = new Pen(Theme.RowBorder, 1f)) e.Graphics.DrawLine(p, Px(12), y, e.Item.Width - Px(13), y);
         }
 
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
@@ -2791,11 +2810,11 @@ namespace SpotifyOverlay
         protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
         {
             Rectangle r = e.ArrowRectangle;
-            float cx = r.X + r.Width / 2f - 2f, cy = r.Y + r.Height / 2f;
+            float cx = r.X + r.Width / 2f - 2f * M, cy = r.Y + r.Height / 2f;
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (Pen p = RoundPen(Theme.TextMuted, 1.5f))
+            using (Pen p = RoundPen(Theme.TextMuted, 1.5f * M))
             {
-                e.Graphics.DrawLines(p, new PointF[] { new PointF(cx - 2f, cy - 4f), new PointF(cx + 2f, cy), new PointF(cx - 2f, cy + 4f) });
+                e.Graphics.DrawLines(p, new PointF[] { new PointF(cx - 2f * M, cy - 4f * M), new PointF(cx + 2f * M, cy), new PointF(cx - 2f * M, cy + 4f * M) });
             }
         }
 
@@ -2804,9 +2823,9 @@ namespace SpotifyOverlay
             Rectangle r = e.ImageRectangle;
             float cx = r.X + r.Width / 2f + 3f, cy = e.Item.Height / 2f;
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (Pen p = RoundPen(Theme.Green, 2f))
+            using (Pen p = RoundPen(Theme.Green, 2f * M))
             {
-                e.Graphics.DrawLines(p, new PointF[] { new PointF(cx - 4.5f, cy), new PointF(cx - 1.2f, cy + 3.4f), new PointF(cx + 5f, cy - 3.8f) });
+                e.Graphics.DrawLines(p, new PointF[] { new PointF(cx - 4.5f * M, cy), new PointF(cx - 1.2f * M, cy + 3.4f * M), new PointF(cx + 5f * M, cy - 3.8f * M) });
             }
         }
 
@@ -2878,9 +2897,9 @@ namespace SpotifyOverlay
         public ThemedDialog(string title, Color accentColor, int width, int height)
         {
             float f = GdiHelpers.UiScale;
-            FontTitle = new Font(Typeface.Strong, 11.5f * f, FontStyle.Bold);
-            FontText = new Font(Typeface.Text, 9f * f);
-            FontBold = new Font(Typeface.Strong, 8.8f * f, FontStyle.Bold);
+            FontTitle = GdiHelpers.MakeFont(Typeface.Strong, 11.5f, FontStyle.Bold);
+            FontText = GdiHelpers.MakeFont(Typeface.Text, 9f, FontStyle.Regular);
+            FontBold = GdiHelpers.MakeFont(Typeface.Strong, 8.8f, FontStyle.Bold);
             accent = Theme.Accent(accentColor);
 
             this.Text = "Spotify Lite - " + title;
@@ -3344,7 +3363,7 @@ namespace SpotifyOverlay
         private string lastReportedBackendError = "";
         private readonly string debugLogPath;
         private const int MaxDebugLogBytes = 131072;
-        private const string AppVersion = "1.7.5";
+        private const string AppVersion = "1.7.6";
         private const string UpdateUrlPrefix = "https://github.com/stef-wef/Spotify-Lite/";
         private const string UpdateManifestUrl = "https://github.com/stef-wef/Spotify-Lite/raw/main/version.json";
         private const string TokenFileName = "d420a117a32841c2b3474932e49fb54b_token.json";
@@ -3637,7 +3656,7 @@ namespace SpotifyOverlay
             ApplyRoundedRegion();
             RememberBounds(this);
             InitMiniView();
-            if (savedUiScale != 1f) ApplyUiSize(savedUiScale);
+            ApplyUiSize(Math.Min(savedUiScale * GdiHelpers.SystemScale, LargestScale()));
             ApplyLightMode(); // built dark up to here
 
             if (startHidden && HasCompleteLogin())
@@ -3966,12 +3985,12 @@ namespace SpotifyOverlay
             headerPanel.Invalidate(Rectangle.Ceiling(r));
         }
 
-        private float savedUiScale = 1f;
+        private float savedUiScale = 1f; // without the scaling of Windows
 
         private void LoadWindowPosition()
         {
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
-            int x = wa.Right - this.Width - 20;
+            int x = wa.Right - (int)(W * GdiHelpers.SystemScale) - 20;
             int y = wa.Top + 18;
             try
             {
@@ -4032,7 +4051,7 @@ namespace SpotifyOverlay
             try
             {
                 File.WriteAllText(settingsPath, this.Left + "," + (this.Top + headerPanel.Top) + "," + (isAutoplay ? "1" : "0") + "," + (dynamicAlbumTheme ? "1" : "0")
-                    + "," + (int)Math.Round(GdiHelpers.UiScale * 100) + "," + string.Join(";", Array.ConvertAll<int, string>(hotkeys, Convert.ToString))
+                    + "," + (int)Math.Round(GdiHelpers.UiScale / GdiHelpers.SystemScale * 100) + "," + string.Join(";", Array.ConvertAll<int, string>(hotkeys, Convert.ToString))
                     + "," + (autoMini ? "1" : "0") + "," + (useSoloist ? "1" : "0") + "," + (lightMode ? "1" : "0"));
             }
             catch { }
@@ -5307,6 +5326,16 @@ namespace SpotifyOverlay
             return below < need && above > below;
         }
 
+        // A big overlay in the middle of the screen has not enough room on either side: move it just as far as needed
+        private void MakeRoomForDrawer()
+        {
+            Rectangle wa = Screen.FromControl(this).WorkingArea;
+            int top = this.Top + headerPanel.Top;
+            int need = S(H_EXPANDED) - S(H_COMPACT);
+            int to = drawerUp ? Math.Max(top, wa.Top + need) : Math.Min(top, wa.Bottom - S(H_COMPACT) - need);
+            if (to != top) this.Top += to - top;
+        }
+
         private void UpdateArrow()
         {
             if (btnExpand == null || !this.IsHandleCreated) return;
@@ -5332,7 +5361,11 @@ namespace SpotifyOverlay
         private void MoveDrawer()
         {
             trackList.EndMotion(); // the picture of the drawer shows the rows in place
-            if (!drawerMoving && isExpanded) drawerUp = ShouldOpenUp();
+            if (!drawerMoving && isExpanded)
+            {
+                drawerUp = ShouldOpenUp();
+                MakeRoomForDrawer();
+            }
             if (!this.Visible || !this.IsHandleCreated)
             {
                 drawerOpen = isExpanded ? 1f : 0f;
@@ -8824,16 +8857,24 @@ namespace SpotifyOverlay
             return true;
         }
 
+        // The open overlay has to fit on the screen
+        private float LargestScale()
+        {
+            Rectangle wa = Screen.FromControl(this).WorkingArea;
+            return Math.Min(wa.Width / (float)W, wa.Height / (float)H_EXPANDED);
+        }
+
+        private float NormalScale() { return Math.Min(GdiHelpers.SystemScale, LargestScale()); }
+
         private void ResizeTo(Point p)
         {
             // How far the mouse went along the diagonal of the window
             float w = W, h = isExpanded ? H_EXPANDED : H_COMPACT;
             float dx = resizeLeft ? resizeFrom.X - p.X : p.X - resizeFrom.X;
             float dy = resizeTop ? resizeFrom.Y - p.Y : p.Y - resizeFrom.Y;
-            Rectangle wa = Screen.FromControl(this).WorkingArea;
-            float most = Math.Min(MaxUiScale, Math.Min(wa.Width / (float)W, wa.Height / (float)H_EXPANDED));
-            float scale = Math.Max(MinUiScale, Math.Min(most, resizeScale + (dx * w + dy * h) / (w * w + h * h)));
-            scale = (float)Math.Round(scale * 100f) / 100f;
+            float sys = GdiHelpers.SystemScale;
+            float scale = Math.Max(MinUiScale * sys, Math.Min(MaxUiScale * sys, resizeScale + (dx * w + dy * h) / (w * w + h * h)));
+            scale = Math.Min(LargestScale(), (float)Math.Round(scale / sys * 100f) / 100f * sys);
             if (scale == GdiHelpers.UiScale) return;
             Rectangle old = this.Bounds;
             ApplyUiSize(scale);
@@ -8883,16 +8924,16 @@ namespace SpotifyOverlay
         private void CreateFonts()
         {
             float f = GdiHelpers.UiScale;
-            fontTrack = new Font(Typeface.Strong, 10.2f * f, FontStyle.Bold);
-            fontArtist = new Font(Typeface.Text, 8.6f * f, FontStyle.Regular);
-            fontTime = new Font(Typeface.Text, 7.9f * f, FontStyle.Regular);
-            fontSearch = new Font(Typeface.Text, 9.4f * f, FontStyle.Regular);
-            fontPlaceholder = new Font(Typeface.Text, 9.1f * f, FontStyle.Regular);
-            fontTab = new Font(Typeface.Strong, 8.4f * f, FontStyle.Bold);
-            fontBtnSmall = new Font(Typeface.Strong, 7.9f * f, FontStyle.Bold);
-            fontBtnBold = new Font(Typeface.Strong, 8.5f * f, FontStyle.Bold);
-            fontDrawerInfo = new Font(Typeface.Strong, 8.4f * f, FontStyle.Regular);
-            fontFooter = new Font(Typeface.Text, 8.0f * f, FontStyle.Regular);
+            fontTrack = GdiHelpers.MakeFont(Typeface.Strong, 10.2f, FontStyle.Bold);
+            fontArtist = GdiHelpers.MakeFont(Typeface.Text, 8.6f, FontStyle.Regular);
+            fontTime = GdiHelpers.MakeFont(Typeface.Text, 7.9f, FontStyle.Regular);
+            fontSearch = GdiHelpers.MakeFont(Typeface.Text, 9.4f, FontStyle.Regular);
+            fontPlaceholder = GdiHelpers.MakeFont(Typeface.Text, 9.1f, FontStyle.Regular);
+            fontTab = GdiHelpers.MakeFont(Typeface.Strong, 8.4f, FontStyle.Bold);
+            fontBtnSmall = GdiHelpers.MakeFont(Typeface.Strong, 7.9f, FontStyle.Bold);
+            fontBtnBold = GdiHelpers.MakeFont(Typeface.Strong, 8.5f, FontStyle.Bold);
+            fontDrawerInfo = GdiHelpers.MakeFont(Typeface.Strong, 8.4f, FontStyle.Regular);
+            fontFooter = GdiHelpers.MakeFont(Typeface.Text, 8.0f, FontStyle.Regular);
         }
 
         // The controls are built at normal size; their bounds then serve as the template for every size.
@@ -9263,7 +9304,7 @@ namespace SpotifyOverlay
             ToolStripMenuItem loudness = new ToolStripMenuItem(Lang.T("Alle Songs gleich laut", "Same volume for all songs"));
             loudness.Click += delegate { SetNormalization(!IsNormalizationOn()); };
             menu.Items.Add(loudness);
-            ToolStripMenuItem normalSize = new ToolStripMenuItem(Lang.T("Grösse zurücksetzen", "Reset size"), null, delegate { ApplyUiSize(1f); SaveSettings(); });
+            ToolStripMenuItem normalSize = new ToolStripMenuItem(Lang.T("Grösse zurücksetzen", "Reset size"), null, delegate { ApplyUiSize(NormalScale()); SaveSettings(); });
             menu.Items.Add(normalSize);
             menu.Items.Add("-");
             menu.Items.Add(Lang.T("Hilfe, wenn kein Ton kommt...", "Help if there is no sound..."), null, delegate { ShowSoloistDialog(); });
@@ -9284,7 +9325,7 @@ namespace SpotifyOverlay
                 signIn.Text = loginInProgress ? Lang.T("Anmelden (Browser neu öffnen)", "Sign in (open the browser again)") : Lang.T("Anmelden", "Sign in");
                 signIn.Enabled = !login;
                 signOut.Enabled = login;
-                normalSize.Visible = GdiHelpers.UiScale != 1f;
+                normalSize.Visible = GdiHelpers.UiScale != NormalScale();
                 autostart.Checked = IsAutostartOn();
                 small.Checked = autoMini;
                 bright.Checked = lightMode;
