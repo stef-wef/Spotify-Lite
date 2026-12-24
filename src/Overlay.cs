@@ -1139,6 +1139,15 @@ namespace SpotifyOverlay
             base.OnMouseUp(e);
         }
 
+        // E.g. another window came to the front: the mouse button will never be reported as released here
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (!dragging || this.Capture) return;
+            dragging = false;
+            Invalidate();
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
@@ -1608,7 +1617,9 @@ namespace SpotifyOverlay
         protected override void OnMouseCaptureChanged(EventArgs e)
         {
             base.OnMouseCaptureChanged(e);
-            if (dragActive && !this.Capture) CancelDrag(); // e.g. another window came to the front
+            if (this.Capture) return;
+            if (dragActive) CancelDrag(); // e.g. another window came to the front
+            if (scrollDragging) { scrollDragging = false; Invalidate(); }
         }
 
         // Cached GDI resources (created once, disposed in Dispose)
@@ -7947,6 +7958,7 @@ namespace SpotifyOverlay
                 bool again;
                 lock (wantedLock)
                 {
+                    if (wantedNext == null) return; // the background thread has just finished with it
                     if (before != "") wantedGone.Add(before);
                     int at = wantedNext.FindIndex(delegate(MediaItem m) { return m.Uri == uri; });
                     if (at >= 0) wantedNext.RemoveAt(at);
