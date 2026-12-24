@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 setlocal EnableDelayedExpansion
-title Spotify Lite - Installation & Start
+title Spotify Lite - Installation und Start
 echo ================================================
 echo         Spotify Lite - Installation
 echo ================================================
@@ -63,7 +63,7 @@ if exist "!SRC!\SpotifyLite.ico" copy /Y "!SRC!\SpotifyLite.ico" "%DEST%\Spotify
 if not exist "%DEST%\SpotifyLite.ico" if exist "%BASE%assets\SpotifyLite.ico" copy /Y "%BASE%assets\SpotifyLite.ico" "%DEST%\SpotifyLite.ico" >nul
 
 if exist "!SRC!\spotify_player.exe" copy /Y "!SRC!\spotify_player.exe" "%DEST%\spotify_player.exe" >nul
-if exist "!SRC!\config\app.toml" copy /Y "!SRC!\config\app.toml" "%DEST%\config\app.toml" >nul
+if not exist "%DEST%\config\app.toml" if exist "!SRC!\config\app.toml" copy /Y "!SRC!\config\app.toml" "%DEST%\config\app.toml" >nul
 if not exist "%DEST%\config\app.toml" if exist "%BASE%config\app.toml" copy /Y "%BASE%config\app.toml" "%DEST%\config\app.toml" >nul
 
 rem Remove the old version first, so a failed copy can never be mistaken for a successful update
