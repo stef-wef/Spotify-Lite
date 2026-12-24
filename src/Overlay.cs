@@ -403,8 +403,8 @@ namespace SpotifyOverlay
         private static readonly Tone textMutedHover = Pair(0xFFB6BEBA, 0xFF363D39);
         private static readonly Tone textDim = Pair(0xFF858D89, 0xFF565E5A);
         private static readonly Tone icon = Pair(0xFF7C8480, 0xFF78807C);
-        private static readonly Tone track = Pair(0xFF2E3230, 0xFFD8DEDA);
-        private static readonly Tone trackMini = Pair(0xFF3A3F3C, 0xFFD3D9D5);
+        private static readonly Tone track = Pair(0xFF2E3230, 0x3C000000);         // see-through: the header has the color of the album
+        private static readonly Tone trackMini = Pair(0xFF3A3F3C, 0x38000000);
         private static readonly Tone scrollIdle = Pair(0xFF383E3B, 0xFFC4CCC7);
         private static readonly Tone scrollHover = Pair(0xFF68726D, 0xFF8C9691);
         private static readonly Tone green = Pair(0xFF1DB954, 0xFF11843A);
@@ -796,6 +796,15 @@ namespace SpotifyOverlay
         public float Turn = -1f; // 0..1: on the way from normal (arrow down) to active (arrow up); -1 = not used
         public int CornerRadius = 8;
         public Font GlyphFont;
+        private float wave = 1f; // strength of the outer sound wave of the speaker
+
+        public void SetWave(float value)
+        {
+            value = Math.Max(0f, Math.Min(1f, value));
+            if (value == wave) return;
+            wave = value;
+            Invalidate();
+        }
 
         private bool hovering = false;
         private bool pressing = false;
@@ -877,7 +886,7 @@ namespace SpotifyOverlay
             {
                 float f = GdiHelpers.UiScale;
                 g.ScaleTransform(f, f);
-                DrawVectorGlyph(g, !Upside ? Glyph : Glyph == "⌄" ? "⌃" : Glyph == "⌃" ? "⌄" : Glyph, fg, Width / f, Height / f, IsCircle, Upside && Turn >= 0f ? 1f - Turn : Turn);
+                DrawVectorGlyph(g, !Upside ? Glyph : Glyph == "⌄" ? "⌃" : Glyph == "⌃" ? "⌄" : Glyph, fg, Width / f, Height / f, IsCircle, Upside && Turn >= 0f ? 1f - Turn : Turn, wave);
             }
             else if (!string.IsNullOrEmpty(Glyph))
             {
@@ -897,7 +906,7 @@ namespace SpotifyOverlay
                 || g == "+" || g == "⌄" || g == "⌃" || g == "☰";
         }
 
-        private static void DrawVectorGlyph(Graphics g, string glyph, Color color, float w, float h, bool isCircle, float turn)
+        private static void DrawVectorGlyph(Graphics g, string glyph, Color color, float w, float h, bool isCircle, float turn, float wave)
         {
             float cx = w / 2f;
             float cy = h / 2f;
@@ -1094,8 +1103,9 @@ namespace SpotifyOverlay
                     else
                     {
                         g.DrawArc(p, cx - 0.8f, cy - 3.2f, 4.6f, 6.4f, -55, 110);
-                        if (glyph == "🔊")
+                        if (wave > 0f)
                         {
+                            p.Color = GdiHelpers.Fade(color, wave);
                             g.DrawArc(p, cx + 0.2f, cy - 5.4f, 6.8f, 10.8f, -55, 110);
                         }
                     }
@@ -1120,6 +1130,18 @@ namespace SpotifyOverlay
         public event EventHandler<float> ValueChangedByUser;
         public event EventHandler<float> ValueCommittedByUser;
 
+        // The drawn position follows Value in a few milliseconds instead of jumping; one timer, only while something moves
+        [DllImport("dwmapi.dll")] private static extern int DwmFlush();
+        [DllImport("winmm.dll")] private static extern int timeBeginPeriod(int ms);
+        [DllImport("winmm.dll")] private static extern int timeEndPeriod(int ms);
+        public event EventHandler ShownChanged;
+        private float shown = 0f;   // drawn position
+        private float grown = 0f;   // 0 = at rest, 1 = under the mouse: size and color of the thumb
+        private Timer motionTimer;
+        private long lastStep = 0;
+
+        public float Shown { get { return shown; } }
+
         private bool hovering = false;
         private bool dragging = false;
 
@@ -1142,8 +1164,82 @@ namespace SpotifyOverlay
             if (Math.Abs(clamped - Value) > 0.001f)
             {
                 Value = clamped;
-                Invalidate();
+                // The running song moves by less than a pixel each time, that needs no animation
+                bool far = Math.Abs(Value - shown) * Width > 2f * GdiHelpers.UiScale;
+                if (far || Moving) StartMotion();
+                else Show(Value);
             }
+        }
+
+        private bool Moving { get { return motionTimer != null && motionTimer.Enabled; } }
+
+        private void Show(float value)
+        {
+            shown = value;
+            Invalidate();
+            if (ShownChanged != null) ShownChanged(this, EventArgs.Empty);
+        }
+
+        private void StartMotion()
+        {
+            if (Moving) return;
+            if (!this.Visible || !this.IsHandleCreated) { EndMotion(); return; }
+            if (motionTimer == null)
+            {
+                motionTimer = new Timer();
+                motionTimer.Interval = 10;
+                motionTimer.Tick += delegate
+                {
+                    Step();
+                    if (Moving) DwmFlush(); // one step per screen frame
+                };
+            }
+            lastStep = 0;
+            timeBeginPeriod(1);
+            motionTimer.Start();
+        }
+
+        private void EndMotion()
+        {
+            if (Moving)
+            {
+                motionTimer.Stop();
+                timeEndPeriod(1);
+            }
+            grown = hovering || dragging ? 1f : 0f;
+            Show(Value);
+        }
+
+        private void Step()
+        {
+            if (!this.Visible) { EndMotion(); return; }
+            long now = Stopwatch.GetTimestamp();
+            float dt = lastStep == 0 ? 8f : Math.Min(34f, (now - lastStep) * 1000f / Stopwatch.Frequency);
+            lastStep = now;
+            float goal = hovering || dragging ? 1f : 0f;
+            grown += (goal - grown) * (1f - (float)Math.Exp(-dt / 45f));
+            float next = shown + (Value - shown) * (1f - (float)Math.Exp(-dt / (dragging ? 14f : 55f))); // close to the mouse while held
+            if (Math.Abs(Value - next) * Width < 0.15f && Math.Abs(goal - grown) < 0.02f) EndMotion();
+            else Show(next);
+            this.Update();
+        }
+
+        // Mouse messages come before timers: without this a fast hand would leave no time for drawing
+        private void Follow()
+        {
+            StartMotion();
+            if (Moving && lastStep != 0 && (Stopwatch.GetTimestamp() - lastStep) * 1000 / Stopwatch.Frequency >= 7) Step();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && motionTimer != null)
+            {
+                if (Moving) timeEndPeriod(1);
+                motionTimer.Dispose();
+                motionTimer = null;
+            }
+            base.Dispose(disposing);
         }
 
         private float PosToVal(int x)
@@ -1153,15 +1249,15 @@ namespace SpotifyOverlay
             return Math.Max(0f, Math.Min(1f, (x - pad) / usable));
         }
 
-        protected override void OnMouseEnter(EventArgs e) { hovering = true; Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { hovering = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseEnter(EventArgs e) { hovering = true; StartMotion(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hovering = false; StartMotion(); base.OnMouseLeave(e); }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
             if (!IsInteractive || e.Button != MouseButtons.Left) return;
             dragging = true;
             Value = PosToVal(e.X);
-            Invalidate();
+            StartMotion();
             if (ValueChangedByUser != null) ValueChangedByUser(this, Value);
             base.OnMouseDown(e);
         }
@@ -1171,7 +1267,7 @@ namespace SpotifyOverlay
             if (dragging)
             {
                 Value = PosToVal(e.X);
-                Invalidate();
+                Follow();
                 if (ValueChangedByUser != null) ValueChangedByUser(this, Value);
             }
             base.OnMouseMove(e);
@@ -1183,7 +1279,7 @@ namespace SpotifyOverlay
             {
                 dragging = false;
                 Value = PosToVal(e.X);
-                Invalidate();
+                StartMotion();
                 if (ValueChangedByUser != null) ValueChangedByUser(this, Value);
                 if (ValueCommittedByUser != null) ValueCommittedByUser(this, Value);
             }
@@ -1196,7 +1292,7 @@ namespace SpotifyOverlay
             base.OnMouseCaptureChanged(e);
             if (!dragging || this.Capture) return;
             dragging = false;
-            Invalidate();
+            StartMotion();
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -1217,10 +1313,10 @@ namespace SpotifyOverlay
                 g.FillPath(br, gp);
             }
 
-            float fillW = trackW * Math.Max(0f, Math.Min(1f, Value));
+            float fillW = trackW * Math.Max(0f, Math.Min(1f, shown));
+            Color fc = GdiHelpers.Mix(FillColor, FillHoverColor, grown);
             if (fillW > 1f)
             {
-                Color fc = (hovering || dragging) ? FillHoverColor : FillColor;
                 using (SolidBrush br = new SolidBrush(GdiHelpers.Fade(fc, Alpha)))
                 using (GraphicsPath gp = GdiHelpers.CreatePill(pad, trackY, fillW, BarHeight))
                 {
@@ -1228,16 +1324,19 @@ namespace SpotifyOverlay
                 }
             }
 
-            if (AlwaysShowThumb || hovering || dragging)
+            float d = AlwaysShowThumb ? (Theme.Light ? 11f + grown : 10f + 2f * grown) : 11f * grown;
+            if (d < 1f) return;
+            float cx = pad + fillW;
+            float cy = h / 2f;
+            if (Theme.Light)
             {
-                float d = (hovering || dragging) ? 11f : 9f;
-                float cx = pad + fillW;
-                float cy = h / 2f;
-                Color thumb = !Theme.Light ? ThumbColor : (hovering || dragging) ? FillHoverColor : FillColor;
-                using (SolidBrush br = new SolidBrush(GdiHelpers.Fade(thumb, Alpha)))
-                {
-                    g.FillEllipse(br, cx - d / 2f, cy - d / 2f, d, d);
-                }
+                // White edge around the thumb: it stands out from the bar and from every album color
+                using (SolidBrush br = new SolidBrush(GdiHelpers.Fade(Color.White, Alpha))) g.FillEllipse(br, cx - d / 2f, cy - d / 2f, d, d);
+                d -= Math.Min(3f, d * 0.3f);
+            }
+            using (SolidBrush br = new SolidBrush(GdiHelpers.Fade(Theme.Light ? fc : ThumbColor, Alpha)))
+            {
+                g.FillEllipse(br, cx - d / 2f, cy - d / 2f, d, d);
             }
         }
     }
@@ -3553,7 +3652,7 @@ namespace SpotifyOverlay
         private string lastReportedBackendError = "";
         private readonly string debugLogPath;
         private const int MaxDebugLogBytes = 131072;
-        private const string AppVersion = "1.8.0";
+        private const string AppVersion = "1.8.1";
         private const string UpdateUrlPrefix = "https://github.com/stef-wef/Spotify-Lite/";
         private const string UpdateManifestUrl = "https://github.com/stef-wef/Spotify-Lite/raw/main/version.json";
         private const string TokenFileName = "d420a117a32841c2b3474932e49fb54b_token.json";
@@ -4437,7 +4536,7 @@ namespace SpotifyOverlay
 
             seekSlider = new ModernSlider();
             seekSlider.Location = new Point(44, 67);
-            seekSlider.Size = new Size(126, 18);
+            seekSlider.Size = new Size(112, 18);
             seekSlider.BarHeight = 4;
             seekSlider.ValueChangedByUser += delegate(object s, float v)
             {
@@ -4466,12 +4565,12 @@ namespace SpotifyOverlay
             lblTimeDur.BackColor = Color.Transparent;
             lblTimeDur.Font = fontTime;
             lblTimeDur.TextAlign = ContentAlignment.MiddleLeft;
-            lblTimeDur.Location = new Point(172, 69);
+            lblTimeDur.Location = new Point(158, 69);
             lblTimeDur.Size = new Size(34, 14);
 
             btnShuffle = new ModernButton();
             btnShuffle.Glyph = "🔀";
-            btnShuffle.Location = new Point(208, 61);
+            btnShuffle.Location = new Point(192, 61);
             btnShuffle.Size = new Size(26, 28);
             btnShuffle.CornerRadius = 8;
             btnShuffle.ForeNormal = textMuted;
@@ -4481,7 +4580,7 @@ namespace SpotifyOverlay
 
             btnPrev = new ModernButton();
             btnPrev.Glyph = "⏮";
-            btnPrev.Location = new Point(237, 61);
+            btnPrev.Location = new Point(220, 61);
             btnPrev.Size = new Size(28, 28);
             btnPrev.CornerRadius = 8;
             btnPrev.Click += delegate { ApiControlAsync("POST", "https://api.spotify.com/v1/me/player/previous", VK_MEDIA_PREV_TRACK); };
@@ -4491,14 +4590,14 @@ namespace SpotifyOverlay
             btnPlay.Glyph = "▶";
             btnPlay.IsCircle = true;
             btnPlay.IsPrimary = true;
-            btnPlay.Location = new Point(269, 58);
+            btnPlay.Location = new Point(251, 58);
             btnPlay.Size = new Size(34, 34);
             btnPlay.Click += delegate { TogglePlay(); };
             tip.SetToolTip(btnPlay, "Play / Pause");
 
             btnNext = new ModernButton();
             btnNext.Glyph = "⏭";
-            btnNext.Location = new Point(307, 61);
+            btnNext.Location = new Point(288, 61);
             btnNext.Size = new Size(28, 28);
             btnNext.CornerRadius = 8;
             btnNext.Click += delegate { ApiControlAsync("POST", "https://api.spotify.com/v1/me/player/next", VK_MEDIA_NEXT_TRACK); };
@@ -4506,7 +4605,7 @@ namespace SpotifyOverlay
 
             btnRepeat = new ModernButton();
             btnRepeat.Glyph = "🔁";
-            btnRepeat.Location = new Point(338, 61);
+            btnRepeat.Location = new Point(318, 61);
             btnRepeat.Size = new Size(26, 28);
             btnRepeat.CornerRadius = 8;
             btnRepeat.ForeNormal = textMuted;
@@ -4516,7 +4615,7 @@ namespace SpotifyOverlay
 
             btnMute = new ModernButton();
             btnMute.Glyph = "🔊";
-            btnMute.Location = new Point(370, 62);
+            btnMute.Location = new Point(350, 62);
             btnMute.Size = new Size(24, 26);
             btnMute.CornerRadius = 7;
             btnMute.ForeNormal = textMuted;
@@ -4525,11 +4624,12 @@ namespace SpotifyOverlay
             tip.SetToolTip(btnMute, Lang.T("Ton aus / an", "Mute / unmute"));
 
             volSlider = new ModernSlider();
-            volSlider.Location = new Point(394, 67);
-            volSlider.Size = new Size(52, 18);
-            volSlider.BarHeight = 4;
+            volSlider.Location = new Point(374, 62);
+            volSlider.Size = new Size(72, 28); // higher than it looks: easier to catch
+            volSlider.BarHeight = 5;
             volSlider.AlwaysShowThumb = true;
-            volSlider.Value = 0.8f;
+            volSlider.ShownChanged += delegate { btnMute.SetWave((volSlider.Shown - 0.35f) / 0.2f); };
+            volSlider.SetValue(0.8f);
             volSlider.ValueChangedByUser += delegate(object s, float v) { SetVolumeByUser(v); };
             volSlider.ValueCommittedByUser += delegate(object s, float v)
             {
@@ -6950,7 +7050,7 @@ namespace SpotifyOverlay
             {
                 isMuted = false;
                 volSlider.SetValue(lastNonMuteVol > 0.05f ? lastNonMuteVol : 0.7f);
-                AudioMixerHelper.SetAppVolume(VolumeProcess, volSlider.Value);
+                AudioMixerHelper.SetAppVolumeSoon(VolumeProcess, volSlider.Value);
                 EnsureConnectVolumeAudibleAsync();
             }
             else
@@ -6958,7 +7058,7 @@ namespace SpotifyOverlay
                 lastNonMuteVol = volSlider.Value > 0.05f ? volSlider.Value : 0.7f;
                 isMuted = true;
                 volSlider.SetValue(0f);
-                AudioMixerHelper.SetAppVolume(VolumeProcess, 0f);
+                AudioMixerHelper.SetAppVolumeSoon(VolumeProcess, 0f);
             }
             lastVolWrite = DateTime.UtcNow;
             btnMute.Glyph = isMuted ? "🔇" : (volSlider.Value < 0.45f ? "🔉" : "🔊");
@@ -9711,7 +9811,7 @@ namespace SpotifyOverlay
             if (!isMuted) lastNonMuteVol = v;
             btnMute.Glyph = isMuted ? "🔇" : (v < 0.45f ? "🔉" : "🔊");
             btnMute.Invalidate();
-            AudioMixerHelper.SetAppVolume(VolumeProcess, v);
+            AudioMixerHelper.SetAppVolumeSoon(VolumeProcess, v);
         }
 
         private void ChangeVolume(float delta)
@@ -11815,7 +11915,22 @@ namespace SpotifyOverlay
         }
         private void SyncBackendVolume()
         {
-            float vol = AudioMixerHelper.GetAppVolume(VolumeProcess);
+            if (System.Threading.Interlocked.Exchange(ref volReading, 1) == 1) return;
+            string process = VolumeProcess;
+            DateTime write = lastVolWrite;
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                float vol = AudioMixerHelper.GetAppVolume(process);
+                volReading = 0;
+                // Changed by the person meanwhile: the value read is out of date
+                SafeUi(delegate { if (write == lastVolWrite) ShowBackendVolume(vol); });
+            });
+        }
+
+        private int volReading = 0;
+
+        private void ShowBackendVolume(float vol)
+        {
             if (vol >= 0f)
             {
                 volSlider.SetValue(vol);
@@ -12252,7 +12367,55 @@ namespace SpotifyOverlay
             finally { Marshal.ReleaseComObject(vol); }
         }
 
+        // Finding the program in the mixer takes too long for every step of the mouse: a background thread does it,
+        // and of several values that come in meanwhile only the last one counts.
+        private static readonly object soonLock = new object();
+        private static readonly object applyLock = new object();
+        private static string soonProcess = null;
+        private static float soonLevel = 0f;
+        private static bool soonRunning = false;
+
+        public static void SetAppVolumeSoon(string processName, float level)
+        {
+            lock (soonLock)
+            {
+                soonProcess = processName;
+                soonLevel = level;
+                if (soonRunning) return;
+                soonRunning = true;
+            }
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                while (true)
+                {
+                    lock (applyLock)
+                    {
+                        string process;
+                        float value;
+                        lock (soonLock)
+                        {
+                            process = soonProcess;
+                            value = soonLevel;
+                            soonProcess = null;
+                            if (process == null) { soonRunning = false; return; }
+                        }
+                        Apply(process, value);
+                    }
+                }
+            });
+        }
+
+        // At once; replaces a value that is still waiting
         public static void SetAppVolume(string processName, float level)
+        {
+            lock (applyLock)
+            {
+                lock (soonLock) soonProcess = null;
+                Apply(processName, level);
+            }
+        }
+
+        private static void Apply(string processName, float level)
         {
             if (level < 0f) level = 0f;
             if (level > 1f) level = 1f;
