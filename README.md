@@ -2,7 +2,7 @@
 
 > **Direkt herunterladen, entpacken, installieren — fertig!**
 >
-> ### 👉 [Spotify_Lite.zip herunterladen (v1.7.6)](https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip)
+> ### 👉 [Spotify_Lite.zip herunterladen (v1.7.7)](https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip)
 
 Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB beim offiziellen Desktop-Client). Läuft komplett ohne Browser/GPU-Last mit unsichtbarem Player im Hintergrund.
 
