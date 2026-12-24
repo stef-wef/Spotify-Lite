@@ -3045,8 +3045,6 @@ namespace SpotifyOverlay
         [DllImport("user32.dll")]
         private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
-        private const int WM_NCLBUTTONDOWN = 0xA1;
-        private const int HTCAPTION = 0x2;
         private const int WM_HOTKEY = 0x0312;
         private const int WM_MOUSEMOVE = 0x0200;
         private const int WM_LBUTTONDOWN = 0x0201;
@@ -3561,7 +3559,7 @@ namespace SpotifyOverlay
 
             this.Paint += OverlayForm_Paint;
             this.MouseDown += DragWindow_MouseDown;
-            this.LocationChanged += delegate { SaveWindowPosition(); UpdateArrow(); };
+            this.LocationChanged += delegate { SaveWindowPosition(); UpdateArrow(); if (drawerMoving) drawerGhost.Location = GhostPlace(); };
             this.Load += delegate
             {
                 RegisterHotkeys();
@@ -3637,6 +3635,7 @@ namespace SpotifyOverlay
                 AnimateMini(0f, 260);
                 WatchPointer(0);
             }
+            if ((m.Msg == WM_MOUSEMOVE || m.Msg == WM_LBUTTONUP) && DragMouse(m.Msg)) return true;
             if ((m.Msg == WM_MOUSEMOVE || m.Msg == WM_LBUTTONDOWN || m.Msg == WM_LBUTTONUP) && CornerMouse(m.Msg, Cursor.Position, Control.FromHandle(m.HWnd))) return true;
             if (m.Msg == WM_MOUSEWHEEL && VolumeWheel(Cursor.Position, (short)((m.WParam.ToInt64() >> 16) & 0xFFFF))) return true;
             if (m.Msg == WM_MOUSEWHEEL && this.Visible && isExpanded && trackList != null && trackList.IsHandleCreated)
@@ -3931,19 +3930,6 @@ namespace SpotifyOverlay
 
         // While the window is dragged, only the final place is written to the file
         private bool beingDragged = false;
-
-        protected override void OnResizeBegin(EventArgs e)
-        {
-            beingDragged = true;
-            base.OnResizeBegin(e);
-        }
-
-        protected override void OnResizeEnd(EventArgs e)
-        {
-            base.OnResizeEnd(e);
-            beingDragged = false;
-            SaveWindowPosition();
-        }
 
         private void SaveSettings()
         {
@@ -5286,8 +5272,14 @@ namespace SpotifyOverlay
             drawerGhost.Border = borderOuter;
             drawerGhost.Glow = Color.FromArgb(LightGlowEdge, Theme.Glow(currentAccent));
             drawerGhost.GlowHeight = DrawerGlowArea().Height;
+            Point at = GhostPlace();
+            drawerGhost.Render(at.X, at.Y, this.Opacity);
+        }
+
+        private Point GhostPlace()
+        {
             int headerY = this.Top + headerPanel.Top;
-            drawerGhost.Render(this.Left, drawerUp ? headerY - drawerPanel.Height : headerY + S(H_COMPACT), this.Opacity);
+            return new Point(this.Left, drawerUp ? headerY - drawerPanel.Height : headerY + S(H_COMPACT));
         }
 
         private void RedrawNow()
@@ -9454,9 +9446,33 @@ namespace SpotifyOverlay
             }
             else if (e.Button == MouseButtons.Left)
             {
-                ReleaseCapture();
-                SendMessage(this.Handle, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+                beingDragged = true;
+                windowGrab = new Point(Cursor.Position.X - this.Left, Cursor.Position.Y - this.Top - headerPanel.Top);
             }
+        }
+
+        // Moving the window. Not left to Windows: that keeps the size from the start of the drag, which cuts the drawer
+        // off when it is just opening. The header stays under the pointer, whatever the drawer does meanwhile.
+        private Point windowGrab;
+
+        private bool DragMouse(int msg)
+        {
+            if (!beingDragged) return false;
+            bool released = msg == WM_LBUTTONUP;
+            // Without the button here the release has been missed, the pointer may be anywhere by now
+            if (released || (Control.MouseButtons & MouseButtons.Left) != 0)
+            {
+                Point to = new Point(Cursor.Position.X - windowGrab.X, Cursor.Position.Y - windowGrab.Y - headerPanel.Top);
+                if (to != this.Location) this.Location = to;
+            }
+            else released = true;
+            if (released)
+            {
+                beingDragged = false;
+                ReleaseCapture();
+                SaveWindowPosition();
+            }
+            return true;
         }
 
         private void SendMediaKey(byte vk)
