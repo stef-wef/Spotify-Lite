@@ -30,6 +30,7 @@ Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB be
 - **Suche beim Tippen:** Songs oder Playlists erscheinen ohne Enter, dazu der Suchverlauf. In jeder geöffneten Playlist filtert die **Lupe** nach Titel und Künstler
 - **Warteschlange:** Mit dem Listen-Symbol oben sehen, was als Nächstes läuft, direkt dorthin springen, Songs mit gedrückter Maustaste umsortieren und per Rechtsklick als Nächstes einreihen
 - **Repeat, Gerätewahl & Sleep-Timer:** Alles oder einen Song wiederholen, auf PC oder Handy abspielen, nach 15 bis 90 Minuten oder am Songende stoppen
+- **Medientasten:** Play/Pause, Weiter und Zurück von Tastatur, Maus oder Headset steuern die Musik, auch wenn das Overlay versteckt ist
 - **Anpassbar:** Grösse stufenlos an einer Ecke ziehen, heller oder dunkler Modus, eigene Tastenkürzel, Start beim Einschalten des PCs, alle Songs gleich laut oder unverändert
 - **Deutsch & Englisch:** Richtet sich nach der Sprache von Windows (English on every PC that is not set to German)
 - **Hohe Qualität:** 320 kbit/s *(Lossless ist mit dem eingebauten Player nicht möglich)*
