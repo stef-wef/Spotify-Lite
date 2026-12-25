@@ -1,7 +1,7 @@
 {
-  "version": "1.8.2",
-  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/4faf828500a6eb65b282ab6ecd0c6fa4a2f9695f/release/Spotify_Lite.zip",
-  "sha256": "4547c46b508b49e36be4e382a9d6e199faea69703cde4890d95d7408f04ebd7c",
-  "notes": "• Startet schneller und braucht im Betrieb deutlich weniger Rechenleistung\n• Farbwechsel beim Songwechsel und Scrollen sind flüssiger\n• Dunkler Modus: blaue, rote und lila Farben sind besser lesbar\n• Lange Songs: Die Zeiten neben dem Balken sind ganz zu sehen\n• Behoben: Rechtsklick löste Knöpfe aus, Stummschalten ging manchmal verloren, der Sleep-Timer stoppte mitten im Song\n• Viele kleine Korrekturen",
-  "notes_en": "• Starts faster and needs far less computing power while running\n• Color change between songs and scrolling are smoother\n• Dark mode: blue, red and purple colors are easier to read\n• Long songs: the times next to the bar are fully visible\n• Fixed: a right click triggered buttons, muting was sometimes lost, the sleep timer stopped in the middle of a song\n• Many small corrections"
+  "version": "1.9.0",
+  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/20a307e946baf3d447cf80a5ea7eb18e2aeba360/release/Spotify_Lite.zip",
+  "sha256": "777c8131421f207d33ccdb0dddf4ba8ab863ddc6ebb2b4cf4a775985a42f66b6",
+  "notes": "• Neu von AimceptionGian: Play/Pause, Weiter und Zurück auf Tastatur, Maus oder Headset steuern die Musik jetzt auch mit Soloist\n• Von stef-wef: Player neu starten geht zuverlässiger, die Musik läuft danach an derselben Stelle weiter\n• Von stef-wef: An- und Abmelden verbessert, nach dem Abmelden bleibt nichts vom alten Konto stehen\n• Von stef-wef: Die gewählte Lautstärke geht nicht mehr verloren, weniger Stille bei gesperrten Songs\n• Klare Meldung für Konten ohne Premium",
+  "notes_en": "• New by AimceptionGian: play/pause, next and previous on keyboard, mouse or headset now control the music with Soloist too\n• By stef-wef: restarting the player is more reliable, the music goes on at the same place\n• By stef-wef: signing in and out improved, nothing of the old account stays on the screen\n• By stef-wef: the chosen volume is no longer lost, less silence with blocked songs\n• Clear message for accounts without Premium"
 }
