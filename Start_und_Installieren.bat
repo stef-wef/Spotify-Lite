@@ -11,6 +11,7 @@ set "DEST=%LOCALAPPDATA%\SpotifyLite\app"
 set "SRC="
 set "TEMP_EXT=%TEMP%\SpotifyLite_InstallSrc"
 set "CSC=C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+set "WINMD=C:\Windows\System32\WinMetadata"
 set "BASE=%~dp0"
 
 if exist "%BASE%app\SpotifyOverlay.exe" (
@@ -84,7 +85,7 @@ if not defined CSFILE if exist "%BASE%src\Overlay.cs" set "CSFILE=%BASE%src\Over
 if not exist "%DEST%\SpotifyOverlay.exe" (
     if defined CSFILE if exist "%CSC%" (
         echo [!] SpotifyOverlay.exe fehlte - kompiliere direkt lokal ...
-        "%CSC%" /nologo /target:winexe /platform:x86 /optimize+ /warn:4 /win32icon:"%DEST%\SpotifyLite.ico" /out:"%DEST%\SpotifyOverlay.exe" /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.FileSystem.dll "%CSFILE%"
+        "%CSC%" /nologo /target:winexe /platform:x86 /optimize+ /warn:4 /win32icon:"%DEST%\SpotifyLite.ico" /out:"%DEST%\SpotifyOverlay.exe" /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.FileSystem.dll /r:System.Runtime.dll /r:System.Runtime.InteropServices.WindowsRuntime.dll /r:"%WINMD%\Windows.Foundation.winmd" /r:"%WINMD%\Windows.Media.winmd" "%CSFILE%"
     )
 )
 

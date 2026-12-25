@@ -13,12 +13,14 @@ using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.WindowsRuntime;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using Windows.Media;
 
 namespace SpotifyOverlay
 {
@@ -3477,6 +3479,57 @@ namespace SpotifyOverlay
         }
     }
 
+    // --- Media keys of keyboards, mice and headsets while Soloist plays ---
+    // Windows sends them to the program that has announced itself as a player. spotify_player does that itself, Soloist does not.
+    internal sealed class MediaKeys
+    {
+        [ComImport, Guid("ddb0472d-c911-4a1f-86d9-dc3d71a95f5a"), InterfaceType(ComInterfaceType.InterfaceIsIInspectable)]
+        private interface IControlsInterop
+        {
+            [return: MarshalAs(UnmanagedType.IInspectable)]
+            object GetForWindow(IntPtr window, [In] ref Guid iid);
+        }
+
+        private readonly SystemMediaTransportControls controls;
+        private string shownTitle = null;
+        private string shownArtist = null;
+
+        // pressed is called on a background thread
+        public MediaKeys(IntPtr window, Action<SystemMediaTransportControlsButton> pressed)
+        {
+            IControlsInterop interop = (IControlsInterop)WindowsRuntimeMarshal.GetActivationFactory(typeof(SystemMediaTransportControls));
+            Guid iid = new Guid("99fa3ff4-1742-42a6-902e-087d41f965ec"); // ISystemMediaTransportControls
+            controls = (SystemMediaTransportControls)interop.GetForWindow(window, ref iid);
+            controls.IsPlayEnabled = true;
+            controls.IsPauseEnabled = true;
+            controls.IsNextEnabled = true;
+            controls.IsPreviousEnabled = true;
+            controls.ButtonPressed += delegate(SystemMediaTransportControls s, SystemMediaTransportControlsButtonPressedEventArgs e) { pressed(e.Button); };
+        }
+
+        public void Show(bool playing, string title, string artist)
+        {
+            if (title != shownTitle || artist != shownArtist)
+            {
+                SystemMediaTransportControlsDisplayUpdater display = controls.DisplayUpdater;
+                display.Type = MediaPlaybackType.Music;
+                display.MusicProperties.Title = title;
+                display.MusicProperties.Artist = artist;
+                display.Update();
+                shownTitle = title;
+                shownArtist = artist;
+            }
+            MediaPlaybackStatus status = playing ? MediaPlaybackStatus.Playing : MediaPlaybackStatus.Paused;
+            if (controls.PlaybackStatus != status) controls.PlaybackStatus = status;
+            if (!controls.IsEnabled) controls.IsEnabled = true;
+        }
+
+        public void Hide()
+        {
+            if (controls.IsEnabled) controls.IsEnabled = false;
+        }
+    }
+
     public class OverlayForm : Form, IMessageFilter
     {
         // --- Win32 Interop ---
@@ -4052,6 +4105,7 @@ namespace SpotifyOverlay
             pollTimer.Tick += delegate
             {
                 if (DateTime.UtcNow >= sleepAtUtc) PauseForSleep();
+                UpdateMediaKeys(); // also notices a change of the player
                 // Hidden overlay: poll every 4th tick only (saves CPU and Spotify rate limit)
                 if (!this.Visible && (++hiddenPollTicks % 4) != 0) return;
                 if (this.Visible && AdvanceProgressLocally()) return;
@@ -6931,6 +6985,7 @@ namespace SpotifyOverlay
             btnPlay.Glyph = playing ? "⏸" : "▶";
             btnPlay.Invalidate();
             if (isExpanded) MarkRunning(playing);
+            UpdateMediaKeys();
         }
 
         private void ShowClickedSong(MediaItem item)
@@ -8052,6 +8107,9 @@ namespace SpotifyOverlay
                         string t = string.IsNullOrEmpty(title) ? "Spotify Lite" : title;
                         string a = string.IsNullOrEmpty(artist) ? "spotify_player" : artist;
                         if (lblTrack.Text != t) lblTrack.Text = t;
+                        mediaTitle = t;
+                        mediaArtist = artist ?? "";
+                        UpdateMediaKeys();
                         if (lblArtist.Text != a && (isExpanded || !holdStatus)) lblArtist.Text = a;
                         if (!seekSlider.Held) lblTimeCur.Text = FormatMs(progMs);
                         lblTimeDur.Text = FormatMs(durMs);
@@ -9896,6 +9954,44 @@ namespace SpotifyOverlay
             }
         }
 
+        // --- Media keys, see MediaKeys ---
+        private MediaKeys mediaKeys = null;
+        private bool mediaKeysFailed = false; // Windows without media controls
+        private string mediaTitle = "";
+        private string mediaArtist = "";
+
+        private void UpdateMediaKeys()
+        {
+            if (mediaKeysFailed || !this.IsHandleCreated) return;
+            try
+            {
+                // Only with Soloist: spotify_player takes the keys itself, and a press must not count twice
+                if (useSoloist)
+                {
+                    if (mediaKeys == null) mediaKeys = new MediaKeys(this.Handle, delegate(SystemMediaTransportControlsButton b) { SafeUi(delegate { RunMediaKey(b); }); });
+                    mediaKeys.Show(isPlaying, mediaTitle != "" ? mediaTitle : "Spotify Lite", mediaArtist);
+                }
+                else if (mediaKeys != null) mediaKeys.Hide();
+            }
+            catch (Exception ex)
+            {
+                mediaKeysFailed = true;
+                DebugLog("Media keys: " + ex.Message);
+            }
+        }
+
+        private void RunMediaKey(SystemMediaTransportControlsButton button)
+        {
+            if (!useSoloist) return;
+            switch (button)
+            {
+                case SystemMediaTransportControlsButton.Play: if (!isPlaying) TogglePlay(); break;
+                case SystemMediaTransportControlsButton.Pause: if (isPlaying) TogglePlay(); break;
+                case SystemMediaTransportControlsButton.Next: RunHotkey(2); break;
+                case SystemMediaTransportControlsButton.Previous: RunHotkey(3); break;
+            }
+        }
+
         private void TogglePlay()
         {
             ApiControlAsync("PUT", isPlaying ? "https://api.spotify.com/v1/me/player/pause" : "https://api.spotify.com/v1/me/player/play", VK_MEDIA_PLAY_PAUSE);
@@ -11212,6 +11308,8 @@ namespace SpotifyOverlay
             ForgetWantedOrder();
 
             isPlaying = false; // otherwise the progress bar runs on
+            mediaTitle = "";
+            mediaArtist = "";
             btnPlay.Glyph = "▶";
             btnPlay.Invalidate();
             viewGeneration++;
