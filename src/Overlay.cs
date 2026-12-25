@@ -3752,7 +3752,7 @@ namespace SpotifyOverlay
         private string lastReportedBackendError = "";
         private readonly string debugLogPath;
         private const int MaxDebugLogBytes = 131072;
-        private const string AppVersion = "1.8.2";
+        private const string AppVersion = "1.9.0";
         private const string UpdateUrlPrefix = "https://github.com/stef-wef/Spotify-Lite/";
         private const string UpdateManifestUrl = "https://github.com/stef-wef/Spotify-Lite/raw/main/version.json";
         private const string TokenFileName = "d420a117a32841c2b3474932e49fb54b_token.json";
@@ -8135,6 +8135,7 @@ namespace SpotifyOverlay
 
                     if (uri != currentTrackUri) lock (autoplayLock) { userQueued.Remove(uri); }
 
+                    bool ownPlays = playing && isSpotifyLiteActiveNow;
                     SafeUi(delegate
                     {
                         if (account != accountGeneration)
@@ -8142,6 +8143,7 @@ namespace SpotifyOverlay
                             if (loadedArt != null) { loadedArt.Dispose(); lastArtUrl = ""; }
                             return;
                         }
+                        if (ownPlays) ownPlayedUtc = DateTime.UtcNow;
                         // Spotify reports a click a little late: do not jump back to the state before it
                         if (uri == clickedUri) clickedUri = "";
                         if (clickedUri != "" && DateTime.UtcNow < clickedUntilUtc)
@@ -12236,6 +12238,7 @@ namespace SpotifyOverlay
 
         private int restartGeneration = 0;     // UI thread
         private MediaItem restartSong = null; // UI thread; waits for the new player
+        private DateTime ownPlayedUtc = DateTime.MinValue; // UI thread; Spotify said last that this player is playing
 
         private void RestartHiddenBackend(bool goOn)
         {
@@ -12276,8 +12279,10 @@ namespace SpotifyOverlay
                 });
                 if (song == null || !ready) return;
                 // Spotify can still have the old player in its list, then the song does not arrive
+                DateTime sent = DateTime.UtcNow;
                 System.Threading.Thread.Sleep(7000);
-                SafeUi(delegate { if (gen == restartGeneration && playGen + 1 == autoplayGeneration && press == pressGen && !isPlaying && !otherDevicePlaying) PlayTrackAsync(song); });
+                // If it did play in between, somebody has paused it, for example on the phone
+                SafeUi(delegate { if (ownPlayedUtc < sent.AddSeconds(1) && gen == restartGeneration && playGen + 1 == autoplayGeneration && press == pressGen && !isPlaying && !otherDevicePlaying) PlayTrackAsync(song); });
             });
         }
 
@@ -12305,8 +12310,8 @@ namespace SpotifyOverlay
         private void ApplyVolume(float v)
         {
             hushedVolume = -1f; // what the user picks counts
-            pendingVolume = v; // until SyncBackendVolume has found the player in the mixer
-            AudioMixerHelper.SetAppVolumeSoon(VolumeProcess, v);
+            pendingVolume = v; // until the player is found in the mixer: now, or later by SyncBackendVolume
+            AudioMixerHelper.SetAppVolumeSoon(VolumeProcess, v, delegate(float set) { SafeUi(delegate { if (pendingVolume == set) pendingVolume = -1f; }); });
         }
 
         private void RestoreHushedVolume()
@@ -12789,15 +12794,17 @@ namespace SpotifyOverlay
         private static readonly object applyLock = new object();
         private static string soonProcess = null;
         private static float soonLevel = 0f;
+        private static Action<float> soonDone = null; // called with the value when the program was found
         private static bool soonRunning = false;
         private static bool lastApplied = false; // under applyLock
 
-        public static void SetAppVolumeSoon(string processName, float level)
+        public static void SetAppVolumeSoon(string processName, float level, Action<float> done)
         {
             lock (soonLock)
             {
                 soonProcess = processName;
                 soonLevel = level;
+                soonDone = done;
                 if (soonRunning) return;
                 soonRunning = true;
             }
@@ -12809,14 +12816,17 @@ namespace SpotifyOverlay
                     {
                         string process;
                         float value;
+                        Action<float> told;
                         lock (soonLock)
                         {
                             process = soonProcess;
                             value = soonLevel;
+                            told = soonDone;
                             soonProcess = null;
                             if (process == null) { soonRunning = false; return; }
                         }
                         lastApplied = Apply(process, value);
+                        if (lastApplied && told != null) told(value);
                     }
                 }
             });
