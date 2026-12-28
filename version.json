@@ -1,7 +1,7 @@
 {
-  "version": "1.9.0",
-  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/20a307e946baf3d447cf80a5ea7eb18e2aeba360/release/Spotify_Lite.zip",
-  "sha256": "777c8131421f207d33ccdb0dddf4ba8ab863ddc6ebb2b4cf4a775985a42f66b6",
-  "notes": "• Neu von AimceptionGian: Play/Pause, Weiter und Zurück auf Tastatur, Maus oder Headset steuern die Musik jetzt auch mit Soloist\n• Von stef-wef: Player neu starten geht zuverlässiger, die Musik läuft danach an derselben Stelle weiter\n• Von stef-wef: An- und Abmelden verbessert, nach dem Abmelden bleibt nichts vom alten Konto stehen\n• Von stef-wef: Die gewählte Lautstärke geht nicht mehr verloren, weniger Stille bei gesperrten Songs\n• Klare Meldung für Konten ohne Premium",
-  "notes_en": "• New by AimceptionGian: play/pause, next and previous on keyboard, mouse or headset now control the music with Soloist too\n• By stef-wef: restarting the player is more reliable, the music goes on at the same place\n• By stef-wef: signing in and out improved, nothing of the old account stays on the screen\n• By stef-wef: the chosen volume is no longer lost, less silence with blocked songs\n• Clear message for accounts without Premium"
+  "version": "1.10.0",
+  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/452e31ae729b75cff24d9499b2071c039d92a37c/release/Spotify_Lite.zip",
+  "sha256": "d176485377cbfc78c9b0704cc2a8b31a159be9f298163a2e485a1ae57cbce750",
+  "notes": "• Neu: Equalizer mit 10 Reglern und 15 fertigen Einstellungen, zu finden bei den drei Punkten\n• Eigene Equalizer-Profile speichern und als Code oder Datei teilen\n• Der Equalizer wirkt auf Musik, die Spotify Lite auf diesem PC abspielt (ab Windows 10 Version 2004), nicht auf Handy, Lautsprecher oder die normale Spotify-App\n• Die Lichtwelle beim Songwechsel läuft jetzt über die ganze App\n• Tastenkürzel lassen sich wieder einstellen\n• Ein zweiter Klick auf die drei Punkte schliesst das Menü",
+  "notes_en": "• New: equalizer with 10 bands and 15 ready-made settings, in the menu with the three dots\n• Save your own equalizer profiles and share them as a code or a file\n• The equalizer works on music that Spotify Lite plays on this PC (Windows 10 version 2004 or later), not on phones, speakers or the normal Spotify app\n• The wave of light at a song change now runs over the whole app\n• Shortcuts can be set again\n• A second click on the three dots closes the menu"
 }
