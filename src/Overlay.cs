@@ -54,7 +54,7 @@ namespace SpotifyOverlay
             Application.SetCompatibleTextRenderingDefault(false);
 
             bool autoLogin = false;
-            bool startHidden = false; // autostart with Windows
+            bool withWindows = false; // the name of the switch is from versions that started invisible
             if (args != null)
             {
                 for (int i = 0; i < args.Length; i++)
@@ -65,7 +65,7 @@ namespace SpotifyOverlay
                     }
                     else if (string.Equals(args[i], "--hidden", StringComparison.OrdinalIgnoreCase))
                     {
-                        startHidden = true;
+                        withWindows = true;
                     }
                 }
             }
@@ -75,10 +75,10 @@ namespace SpotifyOverlay
             {
                 if (!createdNew)
                 {
-                    if (!startHidden) PostMessage((IntPtr)0xFFFF, WM_SHOW_EXISTING, IntPtr.Zero, IntPtr.Zero);
+                    if (!withWindows) PostMessage((IntPtr)0xFFFF, WM_SHOW_EXISTING, IntPtr.Zero, IntPtr.Zero);
                     return;
                 }
-                Application.Run(new OverlayForm(autoLogin, startHidden));
+                Application.Run(new OverlayForm(autoLogin, withWindows));
             }
         }
     }
@@ -1999,7 +1999,7 @@ namespace SpotifyOverlay
         private Font fontDuration;
         private Font fontEmpty;
 
-        public Action<Graphics> PaintBehind; // drawn on the background, below the rows
+
         private Color colBg = Theme.Main;
         private Color colAccent = Theme.Green;
         private Color colAccentFg = Theme.OnAccent;
@@ -2658,7 +2658,6 @@ namespace SpotifyOverlay
             g.SmoothingMode = SmoothingMode.None;
             g.PixelOffsetMode = PixelOffsetMode.Default;
             g.Clear(colBg);
-            if (PaintBehind != null) PaintBehind(g);
 
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
@@ -3227,7 +3226,7 @@ namespace SpotifyOverlay
         public readonly Font FontTitle;
         public readonly Font FontText;
         public readonly Font FontBold;
-        private readonly Color accent;
+        private Color accent;
         private bool rounded = false;
 
         public ThemedDialog(string title, Color accentColor, int width, int height)
@@ -3294,12 +3293,30 @@ namespace SpotifyOverlay
             b.IsPrimary = primary;
             b.BaseBack = Theme.Surface;
             b.BorderNormal = Theme.BorderButton;
+            Tint(b);
+            if (result != DialogResult.None) b.Click += delegate { Finish(result); };
+            return Place(b, x, y, width, height);
+        }
+
+        private void Tint(DialogButton b)
+        {
             b.PrimaryBack = accent;
             b.PrimaryHoverBack = GdiHelpers.ShiftLightness(accent, Theme.Light ? -0.05f : 0.06f);
             b.PrimaryPressBack = GdiHelpers.ShiftLightness(accent, Theme.Light ? -0.09f : -0.07f);
             b.ForeActive = GdiHelpers.ContrastingForeground(accent);
-            if (result != DialogResult.None) b.Click += delegate { Finish(result); };
-            return Place(b, x, y, width, height);
+        }
+
+        // The color of the album changes while the dialog is open
+        public void SetAccent(Color color)
+        {
+            accent = Theme.Accent(color);
+            foreach (Control c in this.Controls)
+            {
+                DialogButton b = c as DialogButton;
+                if (b != null) Tint(b);
+            }
+            if (rounded) WindowLook.Round(this.Handle, GdiHelpers.Mix(Theme.Main, accent, 0.30f));
+            Invalidate(true);
         }
 
         // For dialogs whose height depends on their text; before they are shown
@@ -3496,6 +3513,11 @@ namespace SpotifyOverlay
         public bool Dimmed = false; // the equalizer is off
         public event EventHandler Changed;
         private int hot = -1, held = -1, chosen = 5;
+        private readonly float[] shown = new float[EqProfile.Bands];  // on the way to Gains
+        private readonly float[] levels = new float[EqProfile.Bands]; // the music, 0..1, sinking slowly
+        private readonly float[] heard = new float[EqProfile.Bands];
+        private readonly Timer motion = new Timer();
+        private bool first = true;
         private static readonly string[] Names = new string[] { "31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k" };
 
         public EqCurve()
@@ -3506,20 +3528,47 @@ namespace SpotifyOverlay
             this.Cursor = Cursors.Hand;
             this.AccessibleRole = AccessibleRole.Slider;
             Tell();
+            motion.Interval = 33;
+            motion.Tick += delegate { Glide(); };
+        }
+
+        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Equalizer.Listening = true; motion.Start(); }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { Equalizer.Listening = false; motion.Dispose(); }
+            base.Dispose(disposing);
         }
 
         public void SetGains(float[] gains)
         {
             Array.Copy(gains, Gains, Gains.Length);
+            if (first) Array.Copy(Gains, shown, shown.Length);
+            first = false;
             Tell();
             Invalidate();
+        }
+
+        // Curve and bars glide; nothing is drawn while nothing moves
+        private void Glide()
+        {
+            bool moved = false;
+            Equalizer.Levels(heard);
+            for (int i = 0; i < EqProfile.Bands; i++)
+            {
+                float next = Math.Abs(Gains[i] - shown[i]) < 0.05f ? Gains[i] : shown[i] + (Gains[i] - shown[i]) * 0.38f;
+                if (next != shown[i]) { shown[i] = next; moved = true; }
+                float level = heard[i] > levels[i] ? levels[i] + (heard[i] - levels[i]) * 0.6f : Math.Max(heard[i], levels[i] - 0.035f);
+                if (Math.Abs(level - levels[i]) > 0.002f) { levels[i] = level; moved = true; }
+            }
+            if (moved) Invalidate();
         }
 
         private void Tell() { this.AccessibleName = Names[chosen] + " Hz: " + Text2(Gains[chosen]) + " dB"; }
         public static string Text2(float v) { return (v > 0.04f ? "+" : v < -0.04f ? "−" : "") + Math.Abs(v).ToString("0.#"); }
 
-        private float PlotTop { get { return GdiHelpers.S(26); } }
-        private float PlotBottom { get { return Height - GdiHelpers.S(26); } }
+        private float PlotTop { get { return GdiHelpers.S(22); } }
+        private float PlotBottom { get { return Height - GdiHelpers.S(54); } }
         private float X(double band) { float side = GdiHelpers.S(44); return (float)(side + (Width - side - GdiHelpers.S(24)) * band / (EqProfile.Bands - 1)); }
         private float Y(double gain) { return (float)((PlotTop + PlotBottom) / 2 - gain / EqProfile.MaxGain * (PlotBottom - PlotTop) / 2); }
         private int BandAt(int x) { return Math.Max(0, Math.Min(EqProfile.Bands - 1, (int)Math.Round((x - X(0)) / (X(1) - X(0))))); }
@@ -3530,6 +3579,7 @@ namespace SpotifyOverlay
             chosen = band;
             bool other = gain != Gains[band];
             Gains[band] = gain;
+            if (held == band) shown[band] = gain; // stays under the mouse
             Tell();
             Invalidate();
             if (other && Changed != null) Changed(this, EventArgs.Empty);
@@ -3593,51 +3643,98 @@ namespace SpotifyOverlay
             Color line = Dimmed ? Theme.TextDim : Accent;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), 12f * f))
-            using (SolidBrush b = new SolidBrush(Theme.Input))
+            using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), 14f * f))
+            using (LinearGradientBrush b = new LinearGradientBrush(new Rectangle(0, -1, 1, Height + 2), GdiHelpers.Mix(Theme.Input, line, Dimmed ? 0f : 0.07f), Theme.Input, LinearGradientMode.Vertical))
             using (Pen p = new Pen(Theme.BorderInput, 1f)) { g.FillPath(b, path); g.DrawPath(p, path); }
 
             const TextFormatFlags middle = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
-            Color grid = GdiHelpers.Mix(Theme.Input, Theme.TextDim, 0.22f), zero = GdiHelpers.Mix(Theme.Input, Theme.TextDim, 0.6f);
-            for (int db = -12; db <= 12; db += 6)
-            {
-                float y = (float)Math.Round(Y(db));
-                using (Pen p = new Pen(db == 0 ? zero : grid, 1f)) g.DrawLine(p, X(0) - 6 * f, y, X(9) + 6 * f, y);
-                TextRenderer.DrawText(g, Text2(db), this.Font, new Rectangle(0, (int)y - GdiHelpers.S(9), GdiHelpers.S(34), GdiHelpers.S(18)), Theme.TextDim, middle);
-            }
 
-            // The real effect of all bands together
-            List<PointF> points = new List<PointF>();
-            for (double at = 0; at <= EqProfile.Bands - 1 + 0.001; at += 0.1)
+            // One lane for each band; the music rises in it
+            float lane = 26 * f, laneTop = PlotTop - 8 * f, laneHeight = PlotBottom - PlotTop + 16 * f;
+            using (SolidBrush back = new SolidBrush(Color.FromArgb(Theme.Light ? 14 : 12, Theme.TextPrimary)))
+            using (SolidBrush over = new SolidBrush(Color.FromArgb(26, line)))
+            using (LinearGradientBrush music = new LinearGradientBrush(new RectangleF(0, laneTop - 1, 1, laneHeight + 2), Color.FromArgb(120, line), Color.FromArgb(34, line), LinearGradientMode.Vertical))
             {
-                double db = EqProfile.Response(Gains, EqProfile.Frequencies[0] * Math.Pow(2, at));
-                points.Add(new PointF(X(at), Math.Max(PlotTop - 8 * f, Math.Min(PlotBottom + 8 * f, Y(db)))));
+                for (int i = 0; i < EqProfile.Bands; i++)
+                {
+                    using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(X(i) - lane / 2, laneTop, lane, laneHeight), 9f * f))
+                    {
+                        g.FillPath(back, path);
+                        if (i == hot) g.FillPath(over, path);
+                    }
+                    float tall = levels[i] * laneHeight;
+                    if (tall < 3 * f) continue;
+                    using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(X(i) - lane / 2, laneTop + laneHeight - tall, lane, tall), Math.Min(9f * f, tall / 2))) g.FillPath(music, path);
+                }
             }
-            PointF[] curve = points.ToArray();
-            points.Add(new PointF(X(9), Y(0)));
-            points.Add(new PointF(X(0), Y(0)));
-            using (GraphicsPath area = new GraphicsPath())
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(Dimmed ? 26 : 60, line)))
+            using (Pen p = new Pen(GdiHelpers.Mix(Theme.Input, Theme.TextDim, 0.5f), 1f))
             {
+                p.DashStyle = DashStyle.Dash;
+                float y = (float)Math.Round(Y(0));
+                g.DrawLine(p, X(0) - lane / 2, y, X(9) + lane / 2, y);
+            }
+            for (int db = -12; db <= 12; db += 12)
+                TextRenderer.DrawText(g, Text2(db), this.Font, new Rectangle(0, (int)Y(db) - GdiHelpers.S(9), GdiHelpers.S(32), GdiHelpers.S(18)), Theme.TextDim, middle);
+
+            PointF[] curve = new PointF[EqProfile.Bands];
+            for (int i = 0; i < curve.Length; i++) curve[i] = new PointF(X(i), Y(shown[i]));
+            using (GraphicsPath area = new GraphicsPath())
+            using (LinearGradientBrush b = new LinearGradientBrush(new RectangleF(0, laneTop - 1, 1, laneHeight + 2), line, line, LinearGradientMode.Vertical))
+            {
+                // Strong far away from the middle line, clear next to it
+                Color strong = Color.FromArgb(Dimmed ? 50 : 150, line), weak = Color.FromArgb(Dimmed ? 10 : 22, line);
+                ColorBlend blend = new ColorBlend();
+                blend.Positions = new float[] { 0f, 0.5f, 1f };
+                blend.Colors = new Color[] { strong, weak, strong };
+                b.InterpolationColors = blend;
                 area.FillMode = FillMode.Winding;
-                area.AddPolygon(points.ToArray());
+                area.AddCurve(curve, 0.4f);
+                area.AddLine(X(9), Y(0), X(0), Y(0));
+                area.CloseFigure();
                 g.FillPath(b, area);
             }
-            using (Pen p = new Pen(line, 2.2f * f)) { p.LineJoin = LineJoin.Round; g.DrawLines(p, curve); }
+            // A soft glow around the line
+            for (int k = Dimmed ? 2 : 0; k < 3; k++)
+            {
+                using (Pen p = new Pen(Color.FromArgb(k == 0 ? 26 : k == 1 ? 48 : 255, line), (k == 0 ? 11f : k == 1 ? 6f : 2.6f) * f))
+                {
+                    p.LineJoin = LineJoin.Round;
+                    p.StartCap = p.EndCap = LineCap.Round;
+                    g.DrawCurve(p, curve, 0.4f);
+                }
+            }
 
             for (int i = 0; i < EqProfile.Bands; i++)
             {
                 bool strong = i == hot || (hot < 0 && Focused && i == chosen);
-                float x = X(i), y = Y(Gains[i]), r = (strong ? 7.5f : 5.5f) * f;
-                if (strong) using (Pen p = new Pen(Color.FromArgb(90, line), 1f)) g.DrawLine(p, x, PlotTop, x, PlotBottom);
-                using (SolidBrush b = new SolidBrush(strong ? line : Theme.Light ? Color.White : Theme.Main)) g.FillEllipse(b, x - r, y - r, 2 * r, 2 * r);
-                using (Pen p = new Pen(line, 2f * f)) g.DrawEllipse(p, x - r, y - r, 2 * r, 2 * r);
-                Rectangle cell = new Rectangle((int)x - GdiHelpers.S(20), 0, GdiHelpers.S(40), GdiHelpers.S(18));
-                cell.Y = GdiHelpers.S(5);
-                TextRenderer.DrawText(g, Text2(Gains[i]), this.Font, cell, strong ? Theme.TextPrimary : Theme.TextMuted, middle);
-                cell.Y = Height - GdiHelpers.S(22);
-                TextRenderer.DrawText(g, Names[i], this.Font, cell, strong ? Theme.TextPrimary : Theme.TextDim, middle);
+                float x = X(i), y = Y(shown[i]), r = (strong ? 8f : 6.5f) * f, core = (strong ? 4f : 3f) * f;
+                if (strong) using (SolidBrush b = new SolidBrush(Color.FromArgb(60, line))) g.FillEllipse(b, x - 14 * f, y - 14 * f, 28 * f, 28 * f);
+                using (SolidBrush b = new SolidBrush(line)) g.FillEllipse(b, x - r, y - r, 2 * r, 2 * r);
+                using (SolidBrush b = new SolidBrush(Theme.Light ? Color.White : Theme.Main)) g.FillEllipse(b, x - core, y - core, 2 * core, 2 * core);
+                Rectangle cell = new Rectangle((int)x - GdiHelpers.S(22), Height - GdiHelpers.S(40), GdiHelpers.S(44), GdiHelpers.S(17));
+                TextRenderer.DrawText(g, Text2(Gains[i]), this.Font, cell, strong || (Gains[i] != 0f && !Dimmed) ? Theme.TextPrimary : Theme.TextMuted, middle);
+                cell.Y += GdiHelpers.S(16);
+                TextRenderer.DrawText(g, Names[i], this.Font, cell, Theme.TextDim, middle);
             }
+        }
+    }
+
+    // --- On/off switch; IsPrimary = on ---
+    internal class ToggleSwitch : DialogButton
+    {
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            float h = Height - 1f, knob = h - 6 * GdiHelpers.UiScale, gap = (h - knob) / 2;
+            Color back = IsPrimary ? PrimaryBack : GdiHelpers.Mix(Theme.Main, Theme.TextDim, 0.55f);
+            using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(0.5f, 0.5f, Width - 1f, h), h / 2))
+            using (SolidBrush b = new SolidBrush(back))
+            {
+                g.FillPath(b, path);
+                if (Focused && ShowFocusCues) using (Pen p = new Pen(Theme.TextPrimary, 1f)) g.DrawPath(p, path);
+            }
+            using (SolidBrush b = new SolidBrush(IsPrimary ? ForeActive : Color.White)) g.FillEllipse(b, IsPrimary ? Width - 0.5f - gap - knob : 0.5f + gap, 0.5f + gap, knob, knob);
         }
     }
 
@@ -3822,6 +3919,7 @@ namespace SpotifyOverlay
         private static readonly string[] HotkeyNames = new string[] { Lang.T("Zeigen / Verstecken", "Show / hide"), "Play / Pause", Lang.T("Nächster Song", "Next song"), Lang.T("Vorheriger Song", "Previous song"), Lang.T("Lauter", "Louder"), Lang.T("Leiser", "Quieter"), Lang.T("Song liken", "Like song") };
         private int[] hotkeys = new int[] { (1 << 16) | (int)Keys.M, 0, 0, 0, 0, 0, 0 }; // modifiers << 16 | key; 0 = off
         private const string AutostartKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string AutostartSwitchKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
         private const string LibraryUrl = "https://api.spotify.com/v1/me/library";
         private volatile string userId = "";
         private volatile string chosenDeviceId = ""; // picked in the device menu; empty = this PC
@@ -3853,7 +3951,9 @@ namespace SpotifyOverlay
         private volatile string likeCheckedUri = "";
         private volatile int likeGeneration = 0;
         private bool backShown = false;
-        private bool startHiddenOnce = false;
+        [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
+        private readonly IntPtr frontBefore = GetForegroundWindow(); // building the window already takes the keyboard
         private DateTime statusHoldUntilUtc = DateTime.MinValue;
         private DateTime sleepAtUtc = DateTime.MaxValue;
         private bool sleepEndOfTrack = false;
@@ -3912,7 +4012,7 @@ namespace SpotifyOverlay
         private string lastReportedBackendError = "";
         private readonly string debugLogPath;
         private const int MaxDebugLogBytes = 131072;
-        private const string AppVersion = "1.10.0";
+        private const string AppVersion = "1.10.1";
         private const string UpdateUrlPrefix = "https://github.com/stef-wef/Spotify-Lite/";
         private const string UpdateManifestUrl = "https://github.com/stef-wef/Spotify-Lite/raw/main/version.json";
         private const string TokenFileName = "d420a117a32841c2b3474932e49fb54b_token.json";
@@ -4158,7 +4258,7 @@ namespace SpotifyOverlay
         {
         }
 
-        public OverlayForm(bool autoLogin, bool startHidden)
+        public OverlayForm(bool autoLogin, bool withWindows)
         {
             autoLoginOnStart = autoLogin;
             debugLogPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "debug.log");
@@ -4209,18 +4309,10 @@ namespace SpotifyOverlay
             ApplyUiSize(Math.Min(savedUiScale * GdiHelpers.SystemScale, LargestScale()));
             ApplyLightMode(); // built dark up to here
 
-            if (startHidden && HasCompleteLogin())
+            // Started by Windows: visible, but the window in front keeps the keyboard
+            if (withWindows)
             {
-                startHiddenOnce = true;
-                this.Opacity = 0;
-                this.Shown += delegate
-                {
-                    if (!startHiddenOnce) return;
-                    startHiddenOnce = false;
-                    this.Hide();
-                    this.Opacity = NormalOpacity;
-                    DrawCorners();
-                };
+                this.Shown += delegate { if (frontBefore != IntPtr.Zero && GetForegroundWindow() == this.Handle) SetForegroundWindow(frontBefore); };
             }
 
             this.Paint += OverlayForm_Paint;
@@ -4702,7 +4794,7 @@ namespace SpotifyOverlay
                 {
                     e.Graphics.FillRectangle(glow, 0, 0, headerPanel.Width, headerPanel.Height);
                 }
-                DrawSongWave(e.Graphics, 0, headerPanel.Height);
+                if (fadeTimer.Enabled) DrawSongWave(e.Graphics);
                 if (mini > 0f) DrawMiniProgress(e.Graphics);
             };
 
@@ -4966,7 +5058,7 @@ namespace SpotifyOverlay
                         e.Graphics.FillRectangle(glow, area);
                     }
                 }
-                DrawSongWave(e.Graphics, 0, drawerPanel.Height);
+
                 using (Pen p = new Pen(borderInner, 1f))
                 {
                     int y = drawerUp ? drawerPanel.Height - 1 : 0;
@@ -5203,7 +5295,7 @@ namespace SpotifyOverlay
             trackList = new ModernTrackList();
             trackList.Location = new Point(12, 122);
             trackList.Size = new Size(W - 24, 284);
-            trackList.PaintBehind = delegate(Graphics g) { DrawSongWave(g, trackList.Left, trackList.Height); };
+
             trackList.ItemActivated += TrackList_ItemActivated;
             trackList.ContextRequested += TrackList_ContextRequested;
             trackList.OrderChanged += delegate { ApplyQueueOrder(new List<MediaItem>(trackList.Items)); };
@@ -5393,7 +5485,9 @@ namespace SpotifyOverlay
         private void ApplyLightMode()
         {
             if (lightMode == Theme.Light) return;
-            if (equalizerDialog != null) equalizerDialog.Close(); // still has the old colors
+            Point place = equalizerDialog != null ? equalizerDialog.Location : Point.Empty;
+            bool reopen = equalizerDialog != null;
+            if (reopen) equalizerDialog.Close(); // built in the old colors
             fadeTimer.Stop();
             picArt.SetFade(1f);
             Theme.Light = lightMode;
@@ -5404,6 +5498,7 @@ namespace SpotifyOverlay
             ApplyAccentColor(dynamicAlbumTheme ? lastExtractedAccent : accentGreen);
             SetMini(mini); // its text colors depend on the background
             this.Invalidate(true);
+            if (reopen) ShowEqualizerDialog(place);
         }
 
         private void ApplyAccentColor(Color accent)
@@ -5466,6 +5561,7 @@ namespace SpotifyOverlay
             trackList.SetAccentColor(accent, currentAccentFg);
             statusDot.Invalidate();
             headerPanel.Invalidate();
+            if (equalizerAccent != null) equalizerAccent();
             if (Theme.Light && isExpanded) drawerPanel.Invalidate(DrawerGlowArea(), true);
             this.Invalidate();
             DrawCorners();
@@ -5517,13 +5613,10 @@ namespace SpotifyOverlay
                 ApplyAccentColor(GdiHelpers.MixVivid(fadeFrom, fadeTo, eased));
             }
             headerPanel.Invalidate(true);
-            if (isExpanded && !drawerMoving) drawerPanel.Invalidate(true);
         }
 
-        // Every part of the window draws its piece of the same wave. left: place of the part in the window
-        private void DrawSongWave(Graphics g, int left, int height)
+        private void DrawSongWave(Graphics g)
         {
-            if (!fadeTimer.Enabled || takingPicture) return;
             float eased = 1f - (1f - fadeProgress) * (1f - fadeProgress);
             RectangleF shape = ShapeRect();
             float band = shape.Width * 0.45f;
@@ -5531,7 +5624,7 @@ namespace SpotifyOverlay
             int alpha = (int)(120 * Math.Sin(Math.PI * fadeProgress));
             if (alpha < 3) return;
             Color light = GdiHelpers.ShiftLightness(fadeTo, 0.08f);
-            RectangleF r = new RectangleF(x - left, 0, band, height);
+            RectangleF r = new RectangleF(x, 0, band, headerPanel.Height);
             using (LinearGradientBrush br = new LinearGradientBrush(new RectangleF(r.X - 1f, r.Y, r.Width + 2f, r.Height), Color.Transparent, light, LinearGradientMode.Horizontal))
             {
                 ColorBlend blend = new ColorBlend();
@@ -6023,16 +6116,13 @@ namespace SpotifyOverlay
             drawerTimer.Start();
         }
 
-        private bool takingPicture = false;
 
         private void TakeDrawerPicture()
         {
             Bitmap b = new Bitmap(drawerPanel.Width, drawerPanel.Height, PixelFormat.Format32bppPArgb);
             // Edges and texts are smoothed against what is behind them, which would be black without a background
             if (Theme.Light) drawerPanel.BackColor = bgMain;
-            takingPicture = true; // the wave would stand still in it
-            try { drawerPanel.DrawToBitmap(b, new Rectangle(0, 0, b.Width, b.Height)); }
-            finally { takingPicture = false; }
+            drawerPanel.DrawToBitmap(b, new Rectangle(0, 0, b.Width, b.Height));
             if (Theme.Light) drawerPanel.BackColor = Color.Transparent;
             drawerPictureVersion = trackList.ContentVersion;
             drawerGhost.SetPicture(b);
@@ -10408,6 +10498,7 @@ namespace SpotifyOverlay
         private EqProfile equalizerNow = EqProfile.Presets()[0];
         private readonly List<EqProfile> ownProfiles = new List<EqProfile>();
         private ThemedDialog equalizerDialog = null;
+        private Action equalizerAccent = null; // gives the open window the color of the album
         private static string EqualizerPath { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "equalizer.txt"); } }
 
         // First line on or off, second line the current sound, then the own profiles
@@ -10550,38 +10641,50 @@ namespace SpotifyOverlay
             return taken;
         }
 
-        private void ShowEqualizerDialog()
+        // place: null in the middle of the screen
+        private void ShowEqualizerDialog(Point? place)
         {
             if (equalizerDialog != null) { equalizerDialog.Activate(); return; }
-            const int width = 560, left = ThemedDialog.Edge, wide = width - 2 * left, curveHeight = 236, curveTop = 100, below = curveTop + curveHeight + 12;
+            const int width = 580, left = ThemedDialog.Edge, wide = width - 2 * left, row = 74, curveHeight = 272, curveTop = row + 46, below = curveTop + curveHeight + 14;
             string title = "Equalizer";
-            ThemedDialog dlg = new ThemedDialog(title, currentAccent, width, below + 82);
-            Color accent = Theme.Accent(currentAccent);
-            DialogButton power = dlg.AddButton("", left, ThemedDialog.ContentTop, 64, 32, true, DialogResult.None);
-            DialogButton choose = dlg.AddButton("", left + 72, ThemedDialog.ContentTop, 250, 32, false, DialogResult.None);
-            DialogButton save = dlg.AddButton(Lang.T("Speichern", "Save"), left + 330, ThemedDialog.ContentTop, 98, 32, false, DialogResult.None);
-            DialogButton more = dlg.AddButton(Lang.T("Mehr", "More"), left + 436, ThemedDialog.ContentTop, wide - 436, 32, false, DialogResult.None);
+            ThemedDialog dlg = new ThemedDialog(title, currentAccent, width, below + 48);
+            if (place.HasValue) { dlg.StartPosition = FormStartPosition.Manual; dlg.Location = place.Value; }
+            Label state = dlg.AddText("", left, 41, wide - 110, 20, textMuted);
+            ToggleSwitch power = dlg.Place(new ToggleSwitch(), width - 104, 15, 44, 24);
+            power.AccessibleRole = AccessibleRole.CheckButton;
+            power.BringToFront(); // the title reaches below it
+            DialogButton back = dlg.AddButton("‹", left, row, 32, 34, false, DialogResult.None);
+            DialogButton choose = dlg.AddButton("", left + 38, row, 246, 34, false, DialogResult.None);
+            DialogButton forward = dlg.AddButton("›", left + 290, row, 32, 34, false, DialogResult.None);
+            back.AccessibleName = Lang.T("Vorheriges Profil", "Previous profile");
+            forward.AccessibleName = Lang.T("Nächstes Profil", "Next profile");
+            back.GlyphFont = forward.GlyphFont = dlg.FontTitle;
+            DialogButton save = dlg.AddButton(Lang.T("Speichern", "Save"), left + 334, row, 106, 34, false, DialogResult.None);
+            DialogButton more = dlg.AddButton(Lang.T("Mehr", "More"), left + 446, row, wide - 446, 34, false, DialogResult.None);
             EqCurve curve = dlg.Place(new EqCurve(), left, curveTop, wide, curveHeight);
             curve.Font = dlg.FontText;
-            curve.Accent = accent;
 
             Label preampName = dlg.AddText(Lang.T("Vorverstärkung", "Preamp"), left, below, 104, 28, textMuted);
             preampName.TextAlign = ContentAlignment.MiddleLeft;
-            ModernSlider preamp = dlg.Place(new ModernSlider(), left + 108, below + 4, 236, 20);
-            preamp.FillColor = accent;
-            preamp.FillHoverColor = GdiHelpers.ShiftLightness(accent, 0.06f);
+            ModernSlider preamp = dlg.Place(new ModernSlider(), left + 108, below + 4, 256, 20);
             preamp.AlwaysShowThumb = true;
             preamp.AccessibleName = preampName.Text;
-            Label preampText = dlg.AddText("", left + 350, below, 62, 28, textPrimary);
+            Label preampText = dlg.AddText("", left + 370, below, 62, 28, textPrimary);
             preampText.TextAlign = ContentAlignment.MiddleRight;
-            DialogButton auto = dlg.AddButton("Auto", left + 424, below - 1, wide - 424, 30, false, DialogResult.None);
+            DialogButton auto = dlg.AddButton("Auto", left + 446, below - 1, wide - 446, 30, false, DialogResult.None);
             tip.SetToolTip(auto, Lang.T("Senkt die Lautstärke so weit, dass nichts verzerrt", "Lowers the volume just enough that nothing gets distorted"));
-            Label state = dlg.AddText("", left, below + 42, wide, 20, textMuted);
 
+            Action tint = delegate
+            {
+                Color accent = Theme.Accent(currentAccent);
+                curve.Accent = accent;
+                preamp.FillColor = accent;
+                preamp.FillHoverColor = GdiHelpers.ShiftLightness(accent, 0.06f);
+                dlg.SetAccent(accent);
+            };
             Action show = delegate
             {
-                power.Glyph = equalizerOn ? Lang.T("An", "On") : Lang.T("Aus", "Off");
-                power.AccessibleName = title + " " + power.Glyph;
+                power.AccessibleName = title + " " + (equalizerOn ? Lang.T("An", "On") : Lang.T("Aus", "Off"));
                 power.IsPrimary = equalizerOn;
                 choose.Glyph = (equalizerNow.Name != "" ? equalizerNow.Name : Lang.T("Eigene Einstellung", "Own setting")) + "   ▾";
                 choose.AccessibleName = Lang.T("Profil: ", "Profile: ") + equalizerNow.Name;
@@ -10609,6 +10712,15 @@ namespace SpotifyOverlay
             Action<EqProfile> take = delegate(EqProfile p) { equalizerNow = p.Copy(); equalizerOn = true; changed(); };
 
             power.Click += delegate { equalizerOn = !equalizerOn; changed(); };
+            Action<int> step = delegate(int by)
+            {
+                List<EqProfile> all = new List<EqProfile>(ownProfiles);
+                all.AddRange(EqProfile.Presets());
+                int at = all.FindIndex(delegate(EqProfile p) { return p.Name == equalizerNow.Name; });
+                take(all[at < 0 ? (by > 0 ? 0 : all.Count - 1) : (at + by + all.Count) % all.Count]);
+            };
+            back.Click += delegate { step(-1); };
+            forward.Click += delegate { step(1); };
             curve.Changed += delegate
             {
                 Array.Copy(curve.Gains, equalizerNow.Gains, EqProfile.Bands);
@@ -10728,8 +10840,11 @@ namespace SpotifyOverlay
                 if (unsaved) SaveEqualizer();
                 tip.SetToolTip(auto, null);
                 equalizerDialog = null;
+                equalizerAccent = null;
             };
             show();
+            tint();
+            equalizerAccent = tint;
             equalizerDialog = dlg;
             dlg.ActiveControl = curve;
             dlg.Show(); // the overlay stays usable meanwhile
@@ -10768,7 +10883,13 @@ namespace SpotifyOverlay
         {
             using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(AutostartKey))
             {
-                return k != null && string.Equals(k.GetValue("SpotifyLite") as string, AutostartCommand(), StringComparison.OrdinalIgnoreCase);
+                if (k == null || !string.Equals(k.GetValue("SpotifyLite") as string, AutostartCommand(), StringComparison.OrdinalIgnoreCase)) return false;
+            }
+            // Windows has its own switch for it (settings, task manager): an odd first byte means off
+            using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(AutostartSwitchKey))
+            {
+                byte[] state = k != null ? k.GetValue("SpotifyLite") as byte[] : null;
+                return state == null || state.Length == 0 || (state[0] & 1) == 0;
             }
         }
 
@@ -10781,7 +10902,11 @@ namespace SpotifyOverlay
                     if (on) k.SetValue("SpotifyLite", AutostartCommand());
                     else k.DeleteValue("SpotifyLite", false);
                 }
-                ShowStatus(on ? Lang.T("Startet ab jetzt mit dem PC, unsichtbar", "Now starts with the PC, hidden") : Lang.T("Startet nicht mehr mit dem PC", "No longer starts with the PC"));
+                using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(AutostartSwitchKey, true))
+                {
+                    if (k != null) k.DeleteValue("SpotifyLite", false);
+                }
+                ShowStatus(on ? Lang.T("Startet ab jetzt mit dem PC", "Now starts with the PC") : Lang.T("Startet nicht mehr mit dem PC", "No longer starts with the PC"));
             }
             catch (Exception ex)
             {
@@ -10901,7 +11026,7 @@ namespace SpotifyOverlay
             menu.Items.Add(signIn);
             menu.Items.Add(signOut);
             menu.Items.Add("-");
-            menu.Items.Add("Equalizer...", null, delegate { ShowEqualizerDialog(); });
+            menu.Items.Add("Equalizer...", null, delegate { ShowEqualizerDialog(null); });
             menu.Items.Add(Lang.T("Tastenkürzel...", "Keyboard shortcuts..."), null, delegate { ShowHotkeyDialog(); });
             ToolStripMenuItem autostart = new ToolStripMenuItem(Lang.T("Beim Einschalten des PCs starten", "Start when the PC turns on"));
             autostart.Click += delegate { SetAutostart(!IsAutostartOn()); };
@@ -13649,6 +13774,7 @@ namespace SpotifyOverlay
 
                             filter.Set(target, n);
                             fade = filter.Apply(sound, n, 1f / (AudioMixerHelper.Duck * through[0]), 1f / (AudioMixerHelper.Duck * through[1]), fade);
+                            if (Listening) Remember(sound, n, rate);
                             IntPtr to;
                             Check(render.GetBuffer((uint)n, out to));
                             Marshal.Copy(sound, 0, to, 2 * n);
@@ -13679,6 +13805,66 @@ namespace SpotifyOverlay
                     if (task != IntPtr.Zero) AvRevertMmThreadCharacteristics(task);
                     Marshal.ReleaseComObject(session);
                 }
+            }
+        }
+
+        // The last moments of the finished sound for the bars in the window, only while that is open
+        public static volatile bool Listening = false;
+        private const int HeardLength = 2048;
+        private static readonly float[] heard = new float[HeardLength];
+        private static volatile int heardAt = 0, heardRate = 48000, heardParts = 0;
+        private static int seenParts = 0;
+
+        private static void Remember(float[] s, int frames, int rate)
+        {
+            int at = heardAt;
+            for (int i = 0; i < frames; i++)
+            {
+                heard[at] = (s[2 * i] + s[2 * i + 1]) / 2;
+                at = (at + 1) % HeardLength;
+            }
+            heardAt = at;
+            heardRate = rate;
+            heardParts++;
+        }
+
+        // Loudness of the ten bands, 0..1 (-60 to -6 dB). Called by the window only.
+        public static void Levels(float[] levels)
+        {
+            Array.Clear(levels, 0, levels.Length);
+            if (heardParts == seenParts) return; // silence, or the equalizer is off
+            seenParts = heardParts;
+            double[] re = new double[HeardLength], im = new double[HeardLength];
+            int bits = 11, at = heardAt;
+            for (int i = 0; i < HeardLength; i++)
+            {
+                int turned = 0;
+                for (int k = 0; k < bits; k++) if ((i & (1 << k)) != 0) turned |= 1 << (bits - 1 - k);
+                re[turned] = heard[(at + i) % HeardLength] * (0.5 - 0.5 * Math.Cos(2 * Math.PI * i / HeardLength));
+            }
+            for (int size = 2; size <= HeardLength; size *= 2)
+            {
+                int half = size / 2;
+                for (int k = 0; k < half; k++)
+                {
+                    double c = Math.Cos(2 * Math.PI * k / size), s = -Math.Sin(2 * Math.PI * k / size);
+                    for (int a = k; a < HeardLength; a += size)
+                    {
+                        int b = a + half;
+                        double x = re[b] * c - im[b] * s, y = re[b] * s + im[b] * c;
+                        re[b] = re[a] - x; im[b] = im[a] - y;
+                        re[a] += x; im[a] += y;
+                    }
+                }
+            }
+            double step = heardRate / (double)HeardLength;
+            for (int band = 0; band < levels.Length; band++)
+            {
+                double power = 0, f = EqProfile.Frequencies[band];
+                int from = Math.Max(1, (int)Math.Round(f / 1.4142 / step)), to = Math.Min(HeardLength / 2, Math.Max(from + 1, (int)Math.Round(f * 1.4142 / step)));
+                for (int i = from; i < to; i++) power += re[i] * re[i] + im[i] * im[i];
+                double db = 10 * Math.Log10(power / (HeardLength / 4.0) / (HeardLength / 4.0) / 1.5 + 1e-12);
+                levels[band] = (float)Math.Max(0, Math.Min(1, (db + 60) / 54));
             }
         }
 
