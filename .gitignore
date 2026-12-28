@@ -4,6 +4,8 @@ credentials.json
 recent_searches.txt
 playlist_usage.txt
 overlay_settings.txt
+equalizer.txt
+equalizer.txt.new
 *.bak
 *.log
 app/*.exe

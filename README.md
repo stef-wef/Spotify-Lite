@@ -2,7 +2,7 @@
 
 > **Direkt herunterladen, entpacken, installieren — fertig!**
 >
-> ### 👉 [Spotify_Lite.zip herunterladen (v1.8.2)](https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip)
+> ### 👉 [Spotify_Lite.zip herunterladen](https://github.com/stef-wef/Spotify-Lite/raw/main/release/Spotify_Lite.zip)
 
 Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB beim offiziellen Desktop-Client). Läuft komplett ohne Browser/GPU-Last mit unsichtbarem Player im Hintergrund.
 
@@ -21,7 +21,7 @@ Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB be
 ## Features
 
 - **Ultra-sparsam:** ~35 MB Private RAM (`SpotifyOverlay.exe`) + ~15 MB (`spotify_player.exe`), 0 % GPU-Last
-- **Zuverlässige Audio-Ausgabe (v1.2.0):** Wählt automatisch deinen PC (`Spotify Lite`) als aktives Gerät, hebt versehentliche Stummschaltung auf und erneuert Spotify-Tokens automatisch
+- **Zuverlässige Audio-Ausgabe:** Wählt automatisch deinen PC (`Spotify Lite`) als aktives Gerät, hebt versehentliche Stummschaltung auf und erneuert Spotify-Tokens automatisch
 - **Dynamische Album-Farben:** Beim Songwechsel blenden Cover und Farben weich über, dazu läuft eine Lichtwelle durchs Overlay. Passt Akzentfarbe, Glow, Rand, Buttons und Slider automatisch ans aktuelle Cover an *(im Menü `⋯` unter `Farben vom Albumcover` abschaltbar)*
 - **Playlists, Lieblingssongs, Zuletzt & Suche:** Lange Listen werden vollständig geladen (bis 10'000 Titel), mit echten abgerundeten Cover-Thumbnails + gespeicherten **Letzten Suchanfragen**
 - **Herz & Playlists:** Laufenden Song mit dem Herz speichern oder mit dem Plus direkt in eine eigene Playlist legen (Auswahl mit Covern), jeden anderen Song per Rechtsklick
@@ -30,6 +30,7 @@ Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB be
 - **Suche beim Tippen:** Songs oder Playlists erscheinen ohne Enter, dazu der Suchverlauf. In jeder geöffneten Playlist filtert die **Lupe** nach Titel und Künstler
 - **Warteschlange:** Mit dem Listen-Symbol oben sehen, was als Nächstes läuft, direkt dorthin springen, Songs mit gedrückter Maustaste umsortieren und per Rechtsklick als Nächstes einreihen
 - **Repeat, Gerätewahl & Sleep-Timer:** Alles oder einen Song wiederholen, auf PC oder Handy abspielen, nach 15 bis 90 Minuten oder am Songende stoppen
+- **Equalizer:** 10 Regler, 15 fertige Einstellungen, eigene Profile speichern und als Code oder Datei teilen *(im Menü `⋯` unter `Equalizer...`; wirkt auf die Musik, die Spotify Lite auf diesem PC abspielt, ab Windows 10 Version 2004, nicht auf Handy, Lautsprecher oder die normale Spotify-App)*
 - **Medientasten:** Play/Pause, Weiter und Zurück von Tastatur, Maus oder Headset steuern die Musik, auch wenn das Overlay versteckt ist *(mit Soloist: beigetragen von [AimceptionGian](https://github.com/AimceptionGian))*
 - **Anpassbar:** Grösse stufenlos an einer Ecke ziehen, heller oder dunkler Modus, eigene Tastenkürzel, Start beim Einschalten des PCs, alle Songs gleich laut oder unverändert
 - **Deutsch & Englisch:** Richtet sich nach der Sprache von Windows (English on every PC that is not set to German)
@@ -37,7 +38,7 @@ Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB be
 - **Flackerfreie Custom-UI:** Doppelt gepufferte Track-Liste, eigene dünne dunkle Scrollbar, flüssiger Seek-Balken, Shuffle & **`∞ Ähnliche Songs`** *(spielt nach dem letzten Song passende Musik weiter)*
 - **Unsichtbarer Player:** Kein offenes Terminal-Fenster nötig; Lautstärkeregler, auch mit dem Mausrad (verändert nur Spotify, nicht Spiel oder Discord)
 - **GitHub Auto-Updater:** Zeigt vor dem Laden, was neu ist. Prüft jedes Paket per SHA-256-Prüfsumme und startet die App danach in jedem Fall wieder. Sucht beim Start automatisch (und jederzeit im Menü `⋯`) auf neue Versionen — Login, Playlists und Suchverlauf bleiben erhalten
-- **Eingebautes Debugging (v1.2.0):** Rechtsklick auf das Tray-Symbol → **`Fehlerprotokoll öffnen`** zeigt direkt Status, API-Meldungen und die letzten Zeilen des Players
+- **Eingebautes Debugging:** Rechtsklick auf das Tray-Symbol → **`Fehlerprotokoll öffnen`** zeigt direkt Status, API-Meldungen und die letzten Zeilen des Players
 
 ---
 
@@ -45,7 +46,7 @@ Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB be
 
 - **`Alt + M`**: Overlay jederzeit ein-/ausblenden *(änderbar, weitere Kürzel für Play, Skip, Lautstärke und Herz im Menü unter `Tastenkürzel...`)*
 - **Rechtsklick auf einen Song**: Als Nächstes abspielen, zu Playlist oder Lieblingssongs hinzufügen
-- **`⋯` im Overlay**: Anmelden und Abmelden, heller Modus, Tastenkürzel, Start beim Einschalten des PCs, Farben vom Albumcover, Hilfe bei fehlendem Ton, Player neu starten und Updates
+- **`⋯` im Overlay**: Anmelden und Abmelden, heller Modus, Equalizer, Tastenkürzel, Start beim Einschalten des PCs, Farben vom Albumcover, Hilfe bei fehlendem Ton, Player neu starten und Updates
 - **Ecke ziehen**: Overlay grösser oder kleiner machen
 - **Mausrad über dem Lautstärkeregler**: lauter oder leiser
 - **Rechtsklick auf das Tray-Symbol** *(unten rechts bei der Uhr)*:
@@ -89,6 +90,7 @@ assets/SpotifyLite.ico                 Multi-Auflösungs-Icon (16–256 px)
 config/app.toml                        Standard-Konfiguration für spotify_player
 build.bat                              Kompiliert app\SpotifyOverlay.exe (csc.exe, /warn:4 /warnaserror+)
 package.ps1                            Baut EXE, Release-ZIP und version.json (inkl. Prüfsumme)
+publish.ps1                            Veröffentlicht das gebaute Release (Code, ZIP, danach version.json)
 THIRD-PARTY-LICENSES.txt               Lizenz von spotify_player
 LIESMICH.txt                           Kurzanleitung (Deutsch)
 ```

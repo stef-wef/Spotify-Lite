@@ -1,5 +1,5 @@
-Spotify Lite v1.8.2 - Ultra-leichter Musikplayer (~35 MB RAM)
-=============================================================
+Spotify Lite - Ultra-leichter Musikplayer (~35 MB RAM)
+======================================================
 
 SO EINFACH GEHT'S (3 SCHRITTE):
 1. Diese ZIP-Datei komplett entpacken
@@ -21,6 +21,8 @@ WICHTIGE HINWEISE:
 - Plus im Overlay: laufenden Song direkt in eine Playlist legen.
 - Drei Punkte im Overlay: Anmelden, Abmelden, heller Modus,
   Tastenkuerzel, Beim Einschalten des PCs starten, Updates.
+- Equalizer: drei Punkte -> "Equalizer...". Wirkt auf die Musik, die
+  Spotify Lite auf diesem PC abspielt.
 - Groesse: an einer Ecke des Overlays ziehen.
 - Lautstaerke: Mausrad ueber dem Regler.
 - Lupe in einer Playlist: Songs darin suchen.

@@ -1999,6 +1999,7 @@ namespace SpotifyOverlay
         private Font fontDuration;
         private Font fontEmpty;
 
+        public Action<Graphics> PaintBehind; // drawn on the background, below the rows
         private Color colBg = Theme.Main;
         private Color colAccent = Theme.Green;
         private Color colAccentFg = Theme.OnAccent;
@@ -2657,6 +2658,7 @@ namespace SpotifyOverlay
             g.SmoothingMode = SmoothingMode.None;
             g.PixelOffsetMode = PixelOffsetMode.Default;
             g.Clear(colBg);
+            if (PaintBehind != null) PaintBehind(g);
 
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
@@ -3424,6 +3426,9 @@ namespace SpotifyOverlay
             this.Cursor = Cursors.Hand;
         }
 
+        // Windows Forms gives the focus to its own controls only: without this no key ever arrived here
+        protected override void OnMouseDown(MouseEventArgs e) { Focus(); base.OnMouseDown(e); }
+
         // Every key can be part of a shortcut; Tab alone goes on to the next field
         protected override bool IsInputKey(Keys keyData)
         {
@@ -3479,6 +3484,159 @@ namespace SpotifyOverlay
                     TextRenderer.DrawText(g, keys[i], this.Font, new Rectangle(x, y, widths[i], h), Theme.TextPrimary, middle);
                     x += widths[i] + gap;
                 }
+            }
+        }
+    }
+
+    // --- The ten bands of the equalizer as one curve: drag the points, turn the wheel or use the arrow keys ---
+    internal class EqCurve : Control
+    {
+        public readonly float[] Gains = new float[EqProfile.Bands];
+        public Color Accent = Theme.Green;
+        public bool Dimmed = false; // the equalizer is off
+        public event EventHandler Changed;
+        private int hot = -1, held = -1, chosen = 5;
+        private static readonly string[] Names = new string[] { "31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k" };
+
+        public EqCurve()
+        {
+            this.SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer
+                | ControlStyles.SupportsTransparentBackColor | ControlStyles.Selectable | ControlStyles.ResizeRedraw, true);
+            this.BackColor = Color.Transparent;
+            this.Cursor = Cursors.Hand;
+            this.AccessibleRole = AccessibleRole.Slider;
+            Tell();
+        }
+
+        public void SetGains(float[] gains)
+        {
+            Array.Copy(gains, Gains, Gains.Length);
+            Tell();
+            Invalidate();
+        }
+
+        private void Tell() { this.AccessibleName = Names[chosen] + " Hz: " + Text2(Gains[chosen]) + " dB"; }
+        public static string Text2(float v) { return (v > 0.04f ? "+" : v < -0.04f ? "−" : "") + Math.Abs(v).ToString("0.#"); }
+
+        private float PlotTop { get { return GdiHelpers.S(26); } }
+        private float PlotBottom { get { return Height - GdiHelpers.S(26); } }
+        private float X(double band) { float side = GdiHelpers.S(44); return (float)(side + (Width - side - GdiHelpers.S(24)) * band / (EqProfile.Bands - 1)); }
+        private float Y(double gain) { return (float)((PlotTop + PlotBottom) / 2 - gain / EqProfile.MaxGain * (PlotBottom - PlotTop) / 2); }
+        private int BandAt(int x) { return Math.Max(0, Math.Min(EqProfile.Bands - 1, (int)Math.Round((x - X(0)) / (X(1) - X(0))))); }
+
+        private void Set(int band, float gain)
+        {
+            gain = Math.Max(-EqProfile.MaxGain, Math.Min(EqProfile.MaxGain, (float)Math.Round(gain * 2) / 2)); // half decibels
+            chosen = band;
+            bool other = gain != Gains[band];
+            Gains[band] = gain;
+            Tell();
+            Invalidate();
+            if (other && Changed != null) Changed(this, EventArgs.Empty);
+        }
+
+        private void DragTo(int y) { Set(held, ((PlotTop + PlotBottom) / 2 - y) / ((PlotBottom - PlotTop) / 2) * EqProfile.MaxGain); }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            Focus();
+            if (e.Button == MouseButtons.Left)
+            {
+                int band = BandAt(e.X);
+                if (e.Clicks > 1) Set(band, 0f);
+                else { held = band; DragTo(e.Y); }
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (held >= 0) DragTo(e.Y);
+            int at = held >= 0 ? held : BandAt(e.X);
+            if (at != hot) { hot = at; Invalidate(); }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e) { held = -1; base.OnMouseUp(e); }
+        protected override void OnMouseLeave(EventArgs e) { hot = -1; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            Point p = PointToClient(Cursor.Position);
+            if (ClientRectangle.Contains(p)) { int band = BandAt(p.X); Set(band, Gains[band] + (e.Delta > 0 ? 0.5f : -0.5f)); }
+            base.OnMouseWheel(e);
+        }
+
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { held = -1; Invalidate(); base.OnLostFocus(e); }
+        protected override bool IsInputKey(Keys k) { return k == Keys.Left || k == Keys.Right || k == Keys.Up || k == Keys.Down || base.IsInputKey(k); }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            e.Handled = true;
+            if (e.KeyCode == Keys.Left || e.KeyCode == Keys.Right)
+            {
+                chosen = Math.Max(0, Math.Min(EqProfile.Bands - 1, chosen + (e.KeyCode == Keys.Left ? -1 : 1)));
+                Tell();
+                Invalidate();
+            }
+            else if (e.KeyCode == Keys.Up || e.KeyCode == Keys.PageUp) Set(chosen, Gains[chosen] + (e.KeyCode == Keys.Up ? 0.5f : 3f));
+            else if (e.KeyCode == Keys.Down || e.KeyCode == Keys.PageDown) Set(chosen, Gains[chosen] - (e.KeyCode == Keys.Down ? 0.5f : 3f));
+            else if (e.KeyCode == Keys.Delete || e.KeyCode == Keys.D0) Set(chosen, 0f);
+            else e.Handled = false;
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            float f = GdiHelpers.UiScale;
+            Color line = Dimmed ? Theme.TextDim : Accent;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), 12f * f))
+            using (SolidBrush b = new SolidBrush(Theme.Input))
+            using (Pen p = new Pen(Theme.BorderInput, 1f)) { g.FillPath(b, path); g.DrawPath(p, path); }
+
+            const TextFormatFlags middle = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
+            Color grid = GdiHelpers.Mix(Theme.Input, Theme.TextDim, 0.22f), zero = GdiHelpers.Mix(Theme.Input, Theme.TextDim, 0.6f);
+            for (int db = -12; db <= 12; db += 6)
+            {
+                float y = (float)Math.Round(Y(db));
+                using (Pen p = new Pen(db == 0 ? zero : grid, 1f)) g.DrawLine(p, X(0) - 6 * f, y, X(9) + 6 * f, y);
+                TextRenderer.DrawText(g, Text2(db), this.Font, new Rectangle(0, (int)y - GdiHelpers.S(9), GdiHelpers.S(34), GdiHelpers.S(18)), Theme.TextDim, middle);
+            }
+
+            // The real effect of all bands together
+            List<PointF> points = new List<PointF>();
+            for (double at = 0; at <= EqProfile.Bands - 1 + 0.001; at += 0.1)
+            {
+                double db = EqProfile.Response(Gains, EqProfile.Frequencies[0] * Math.Pow(2, at));
+                points.Add(new PointF(X(at), Math.Max(PlotTop - 8 * f, Math.Min(PlotBottom + 8 * f, Y(db)))));
+            }
+            PointF[] curve = points.ToArray();
+            points.Add(new PointF(X(9), Y(0)));
+            points.Add(new PointF(X(0), Y(0)));
+            using (GraphicsPath area = new GraphicsPath())
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(Dimmed ? 26 : 60, line)))
+            {
+                area.FillMode = FillMode.Winding;
+                area.AddPolygon(points.ToArray());
+                g.FillPath(b, area);
+            }
+            using (Pen p = new Pen(line, 2.2f * f)) { p.LineJoin = LineJoin.Round; g.DrawLines(p, curve); }
+
+            for (int i = 0; i < EqProfile.Bands; i++)
+            {
+                bool strong = i == hot || (hot < 0 && Focused && i == chosen);
+                float x = X(i), y = Y(Gains[i]), r = (strong ? 7.5f : 5.5f) * f;
+                if (strong) using (Pen p = new Pen(Color.FromArgb(90, line), 1f)) g.DrawLine(p, x, PlotTop, x, PlotBottom);
+                using (SolidBrush b = new SolidBrush(strong ? line : Theme.Light ? Color.White : Theme.Main)) g.FillEllipse(b, x - r, y - r, 2 * r, 2 * r);
+                using (Pen p = new Pen(line, 2f * f)) g.DrawEllipse(p, x - r, y - r, 2 * r, 2 * r);
+                Rectangle cell = new Rectangle((int)x - GdiHelpers.S(20), 0, GdiHelpers.S(40), GdiHelpers.S(18));
+                cell.Y = GdiHelpers.S(5);
+                TextRenderer.DrawText(g, Text2(Gains[i]), this.Font, cell, strong ? Theme.TextPrimary : Theme.TextMuted, middle);
+                cell.Y = Height - GdiHelpers.S(22);
+                TextRenderer.DrawText(g, Names[i], this.Font, cell, strong ? Theme.TextPrimary : Theme.TextDim, middle);
             }
         }
     }
@@ -3653,6 +3811,8 @@ namespace SpotifyOverlay
 
         private NotifyIcon trayIcon;
         private ContextMenuStrip mainMenu;
+        private DateTime mainMenuClosedUtc = DateTime.MinValue;
+        private bool mainMenuWasOpen = false;
         private ToolStripMenuItem menuDynamicColors;
         private ToolTip tip;
         private Timer pollTimer;
@@ -3752,7 +3912,7 @@ namespace SpotifyOverlay
         private string lastReportedBackendError = "";
         private readonly string debugLogPath;
         private const int MaxDebugLogBytes = 131072;
-        private const string AppVersion = "1.9.0";
+        private const string AppVersion = "1.10.0";
         private const string UpdateUrlPrefix = "https://github.com/stef-wef/Spotify-Lite/";
         private const string UpdateManifestUrl = "https://github.com/stef-wef/Spotify-Lite/raw/main/version.json";
         private const string TokenFileName = "d420a117a32841c2b3474932e49fb54b_token.json";
@@ -3867,6 +4027,7 @@ namespace SpotifyOverlay
             snap.AppendLine("WASAPI Volume: " + AudioMixerHelper.GetAppVolume(EngineProcess).ToString("0.00") + " | Muted: " + AudioMixerHelper.IsAppMuted(EngineProcess));
 
             snap.AppendLine("Engine: " + EngineProcess);
+            snap.AppendLine("Equalizer: " + Equalizer.State + " | Gaps: " + Equalizer.Gaps + (Equalizer.Problem != "" ? " | " + Equalizer.Problem : ""));
             AppendSoloistLog(snap);
             string spLog = useSoloist ? null : GetLatestBackendLogPath();
             if (!string.IsNullOrEmpty(spLog))
@@ -4068,6 +4229,7 @@ namespace SpotifyOverlay
             this.Load += delegate
             {
                 RegisterHotkeys();
+                LoadEqualizer();
                 Application.AddMessageFilter(this);
                 EnsureHiddenBackendRunning();
                 SyncBackendVolume();
@@ -4100,6 +4262,8 @@ namespace SpotifyOverlay
                 {
                     Application.RemoveMessageFilter(this);
                     UnregisterHotkeys();
+                    if (equalizerDialog != null) equalizerDialog.Close();
+                    Equalizer.Stop();
                     if (startedBackendMyself) StopBackend();
                     if (trayIcon != null) trayIcon.Visible = false;
                 }
@@ -4111,6 +4275,7 @@ namespace SpotifyOverlay
             {
                 if (DateTime.UtcNow >= sleepAtUtc) PauseForSleep();
                 UpdateMediaKeys(); // also notices a change of the player
+                UpdateEqualizer();
                 // Hidden overlay: poll every 4th tick only (saves CPU and Spotify rate limit)
                 if (!this.Visible && (++hiddenPollTicks % 4) != 0) return;
                 if (this.Visible && AdvanceProgressLocally()) return;
@@ -4537,7 +4702,7 @@ namespace SpotifyOverlay
                 {
                     e.Graphics.FillRectangle(glow, 0, 0, headerPanel.Width, headerPanel.Height);
                 }
-                if (fadeTimer.Enabled) DrawSongWave(e.Graphics);
+                DrawSongWave(e.Graphics, 0, headerPanel.Height);
                 if (mini > 0f) DrawMiniProgress(e.Graphics);
             };
 
@@ -4612,7 +4777,14 @@ namespace SpotifyOverlay
             btnMenu.CornerRadius = 9;
             btnMenu.ForeNormal = textMuted;
             btnMenu.ForeHover = textPrimary;
-            btnMenu.Click += delegate { mainMenu.Show(btnMenu, new Point(0, btnMenu.Height + 2)); };
+            // Pressing the button closes an open menu before the click arrives here: then it stays closed
+            btnMenu.MouseDown += delegate { mainMenuWasOpen = mainMenu.Visible || (DateTime.UtcNow - mainMenuClosedUtc).TotalMilliseconds < 150; };
+            btnMenu.Click += delegate
+            {
+                if (mainMenuWasOpen) mainMenu.Close();
+                else mainMenu.Show(btnMenu, new Point(0, btnMenu.Height + 2));
+                mainMenuWasOpen = false;
+            };
             tip.SetToolTip(btnMenu, Lang.T("Einstellungen", "Settings"));
 
             btnExpand = new ModernButton();
@@ -4794,6 +4966,7 @@ namespace SpotifyOverlay
                         e.Graphics.FillRectangle(glow, area);
                     }
                 }
+                DrawSongWave(e.Graphics, 0, drawerPanel.Height);
                 using (Pen p = new Pen(borderInner, 1f))
                 {
                     int y = drawerUp ? drawerPanel.Height - 1 : 0;
@@ -5030,6 +5203,7 @@ namespace SpotifyOverlay
             trackList = new ModernTrackList();
             trackList.Location = new Point(12, 122);
             trackList.Size = new Size(W - 24, 284);
+            trackList.PaintBehind = delegate(Graphics g) { DrawSongWave(g, trackList.Left, trackList.Height); };
             trackList.ItemActivated += TrackList_ItemActivated;
             trackList.ContextRequested += TrackList_ContextRequested;
             trackList.OrderChanged += delegate { ApplyQueueOrder(new List<MediaItem>(trackList.Items)); };
@@ -5219,6 +5393,7 @@ namespace SpotifyOverlay
         private void ApplyLightMode()
         {
             if (lightMode == Theme.Light) return;
+            if (equalizerDialog != null) equalizerDialog.Close(); // still has the old colors
             fadeTimer.Stop();
             picArt.SetFade(1f);
             Theme.Light = lightMode;
@@ -5342,10 +5517,13 @@ namespace SpotifyOverlay
                 ApplyAccentColor(GdiHelpers.MixVivid(fadeFrom, fadeTo, eased));
             }
             headerPanel.Invalidate(true);
+            if (isExpanded && !drawerMoving) drawerPanel.Invalidate(true);
         }
 
-        private void DrawSongWave(Graphics g)
+        // Every part of the window draws its piece of the same wave. left: place of the part in the window
+        private void DrawSongWave(Graphics g, int left, int height)
         {
+            if (!fadeTimer.Enabled || takingPicture) return;
             float eased = 1f - (1f - fadeProgress) * (1f - fadeProgress);
             RectangleF shape = ShapeRect();
             float band = shape.Width * 0.45f;
@@ -5353,7 +5531,7 @@ namespace SpotifyOverlay
             int alpha = (int)(120 * Math.Sin(Math.PI * fadeProgress));
             if (alpha < 3) return;
             Color light = GdiHelpers.ShiftLightness(fadeTo, 0.08f);
-            RectangleF r = new RectangleF(x, 0, band, headerPanel.Height);
+            RectangleF r = new RectangleF(x - left, 0, band, height);
             using (LinearGradientBrush br = new LinearGradientBrush(new RectangleF(r.X - 1f, r.Y, r.Width + 2f, r.Height), Color.Transparent, light, LinearGradientMode.Horizontal))
             {
                 ColorBlend blend = new ColorBlend();
@@ -5845,12 +6023,16 @@ namespace SpotifyOverlay
             drawerTimer.Start();
         }
 
+        private bool takingPicture = false;
+
         private void TakeDrawerPicture()
         {
             Bitmap b = new Bitmap(drawerPanel.Width, drawerPanel.Height, PixelFormat.Format32bppPArgb);
             // Edges and texts are smoothed against what is behind them, which would be black without a background
             if (Theme.Light) drawerPanel.BackColor = bgMain;
-            drawerPanel.DrawToBitmap(b, new Rectangle(0, 0, b.Width, b.Height));
+            takingPicture = true; // the wave would stand still in it
+            try { drawerPanel.DrawToBitmap(b, new Rectangle(0, 0, b.Width, b.Height)); }
+            finally { takingPicture = false; }
             if (Theme.Light) drawerPanel.BackColor = Color.Transparent;
             drawerPictureVersion = trackList.ContentVersion;
             drawerGhost.SetPicture(b);
@@ -7036,6 +7218,7 @@ namespace SpotifyOverlay
         private void ShowPlaying(bool playing)
         {
             if (!playing && isPlaying) lastProgressMs += (int)(DateTime.UtcNow - lastProgressUtc).TotalMilliseconds;
+            if (playing) Equalizer.Wake();
             lastProgressUtc = DateTime.UtcNow;
             isPlaying = playing;
             btnPlay.Glyph = playing ? "⏸" : "▶";
@@ -10010,13 +10193,38 @@ namespace SpotifyOverlay
         }
 
         // --- Global hotkeys ---
-        private string HotkeyText(int action)
+        private string HotkeyText(int action) { return KeyText(hotkeys[action]); }
+
+        [DllImport("user32.dll")] private static extern uint MapVirtualKey(uint code, uint kind);
+
+        private static string KeyName(Keys key)
         {
-            int packed = hotkeys[action];
+            switch (key)
+            {
+                case Keys.Left: return "←";
+                case Keys.Right: return "→";
+                case Keys.Up: return "↑";
+                case Keys.Down: return "↓";
+                case Keys.Space: return Lang.T("Leertaste", "Space");
+                case Keys.PageUp: return Lang.T("Bild↑", "PgUp");
+                case Keys.PageDown: return Lang.T("Bild↓", "PgDn");
+                case Keys.Home: return Lang.T("Pos1", "Home");
+                case Keys.End: return Lang.T("Ende", "End");
+                case Keys.Insert: return Lang.T("Einfg", "Ins");
+                case Keys.Enter: return "Enter";
+            }
+            string name = key.ToString();
+            if (!name.StartsWith("Oem")) return name;
+            char c = (char)(MapVirtualKey((uint)key, 2) & 0x7FFF); // the sign on the key
+            return c == '+' ? "Plus" : c > ' ' ? char.ToUpper(c).ToString() : name;
+        }
+
+        private static string KeyText(int packed)
+        {
             if (packed == 0) return "";
             Keys key = (Keys)(packed & 0xFFFF);
             int mod = packed >> 16;
-            string name = key >= Keys.D0 && key <= Keys.D9 ? ((char)key).ToString() : key.ToString();
+            string name = key >= Keys.D0 && key <= Keys.D9 ? ((char)key).ToString() : KeyName(key);
             return ((mod & 2) != 0 ? Lang.T("Strg+", "Ctrl+") : "") + ((mod & 1) != 0 ? "Alt+" : "") + ((mod & 4) != 0 ? Lang.T("Umschalt+", "Shift+") : "") + name;
         }
 
@@ -10157,7 +10365,7 @@ namespace SpotifyOverlay
                             if (k != Keys.Delete && k != Keys.Back)
                             {
                                 bool alone = k >= Keys.F1 && k <= Keys.F24; // a plain letter would be blocked in every program
-                                if (!e.Control && !e.Alt && !alone) { t.Text = Lang.T("Bitte mit Strg oder Alt", "Please with Ctrl or Alt"); edited[index] = 0; return; }
+                                if (!e.Control && !e.Alt && !alone) { t.Text = Lang.T("Bitte mit Strg oder Alt", "Please with Ctrl or Alt"); return; }
                                 packed = (((e.Alt ? 1 : 0) | (e.Control ? 2 : 0) | (e.Shift ? 4 : 0)) << 16) | (int)k;
                             }
                             for (int j = 0; j < edited.Length; j++)
@@ -10165,11 +10373,9 @@ namespace SpotifyOverlay
                                 if (packed != 0 && j != index && edited[j] == packed) { edited[j] = 0; boxes[j].Text = ""; }
                             }
                             edited[index] = packed;
-                            int[] keep = hotkeys;
-                            hotkeys = edited;
-                            t.Text = HotkeyText(index);
-                            hotkeys = keep;
+                            t.Text = KeyText(packed);
                         };
+                        t.LostFocus += delegate { t.Text = KeyText(edited[index]); }; // instead of the hint
                         boxes[i] = t;
                         dlg.Place(t, width - ThemedDialog.Edge - boxWidth, y + 4, boxWidth, row - 8);
                     }
@@ -10193,6 +10399,362 @@ namespace SpotifyOverlay
                 {
                     Tell(Lang.T("Tastenkürzel", "Keyboard shortcuts"), Lang.T("Diese Kürzel benutzt schon ein anderes Programm:\n", "Another program already uses these shortcuts:\n") + failed);
                 }
+            }
+        }
+
+        // --- Equalizer: setting, own profiles, window ---
+        private const int MaxProfiles = 50;
+        private bool equalizerOn = false;
+        private EqProfile equalizerNow = EqProfile.Presets()[0];
+        private readonly List<EqProfile> ownProfiles = new List<EqProfile>();
+        private ThemedDialog equalizerDialog = null;
+        private static string EqualizerPath { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "equalizer.txt"); } }
+
+        // First line on or off, second line the current sound, then the own profiles
+        private void LoadEqualizer()
+        {
+            try
+            {
+                if (!File.Exists(EqualizerPath)) return;
+                string[] lines = File.ReadAllLines(EqualizerPath, Encoding.UTF8);
+                equalizerOn = lines.Length > 0 && lines[0].Trim() == "on";
+                EqProfile now = lines.Length > 1 ? EqProfile.Parse(lines[1], true) : null; // without a name: changed by hand, not saved as a profile
+                if (now != null) equalizerNow = now;
+                for (int i = 2; i < lines.Length && ownProfiles.Count < MaxProfiles; i++)
+                {
+                    EqProfile p = EqProfile.Parse(lines[i]);
+                    if (p != null) ownProfiles.Add(p);
+                }
+            }
+            catch (Exception ex) { DebugLog("Equalizer: " + ex.Message); }
+        }
+
+        private void SaveEqualizer()
+        {
+            try
+            {
+                List<string> lines = new List<string>();
+                lines.Add(equalizerOn ? "on" : "off");
+                lines.Add(equalizerNow.ToCode());
+                foreach (EqProfile p in ownProfiles) lines.Add(p.ToCode());
+                string fresh = EqualizerPath + ".new";
+                File.WriteAllLines(fresh, lines.ToArray(), Encoding.UTF8);
+                if (File.Exists(EqualizerPath)) File.Replace(fresh, EqualizerPath, null);
+                else File.Move(fresh, EqualizerPath);
+            }
+            catch (Exception ex) { DebugLog("Equalizer: " + ex.Message); }
+        }
+
+        // Also from the timer: the player may have changed
+        private void UpdateEqualizer()
+        {
+            string process = VolumeProcess;
+            if (process != EngineProcess) process = null; // the Spotify app: has its own equalizer and must never be left turned down
+            if (equalizerOn && process != null) Equalizer.SetSound(equalizerNow);
+            Equalizer.Run(equalizerOn ? process : null);
+        }
+
+        private string EqualizerState()
+        {
+            if (!equalizerOn) return Lang.T("Aus: Die Musik klingt wie immer.", "Off: the music sounds as usual.");
+            if (otherDevicePlaying) return Lang.T("Wirkt hier nicht: Die Musik läuft auf einem anderen Gerät oder in der Spotify-App.", "No effect here: the music plays on another device or in the Spotify app.");
+            switch (Equalizer.State)
+            {
+                case Equalizer.Status.Working: return Lang.T("Wirkt auf die Musik von Spotify Lite.", "Changes the music of Spotify Lite.");
+                case Equalizer.Status.Failed: return Lang.T("Geht auf diesem PC nicht. Nötig ist Windows 10 ab Version 2004.", "Does not work on this PC. It needs Windows 10 version 2004 or later.");
+                default: return Lang.T("Bereit: Wirkt, sobald Musik spielt.", "Ready: takes effect as soon as music plays.");
+            }
+        }
+
+        private EqProfile FindProfile(string name)
+        {
+            foreach (EqProfile p in ownProfiles) if (string.Equals(p.Name, name, StringComparison.CurrentCultureIgnoreCase)) return p;
+            return null;
+        }
+
+        // A name that is still free: "Rock", "Rock (2)", ...
+        private string FreeName(string name)
+        {
+            string free = name;
+            for (int i = 2; FindProfile(free) != null || IsPresetName(free); i++)
+            {
+                string end = " (" + i + ")";
+                free = EqProfile.CleanName(name.Length + end.Length > EqProfile.MaxName ? name.Substring(0, EqProfile.MaxName - end.Length) : name) + end;
+            }
+            return free;
+        }
+
+        private static bool IsPresetName(string name)
+        {
+            foreach (EqProfile p in EqProfile.Presets()) if (string.Equals(p.Name, name, StringComparison.CurrentCultureIgnoreCase)) return true;
+            return false;
+        }
+
+        // null: cancelled
+        private string AskText(string title, string hint, string text, int most)
+        {
+            const int width = 400, wide = width - 2 * ThemedDialog.Edge;
+            using (ThemedDialog d = new ThemedDialog(title, currentAccent, width, 184))
+            {
+                d.AddText(hint, ThemedDialog.Edge, ThemedDialog.ContentTop, wide, 20, textMuted);
+                BufferedPanel frame = d.Place(new BufferedPanel(), ThemedDialog.Edge, 80, wide, 34);
+                frame.BackColor = Color.Transparent;
+                frame.Paint += delegate(object s, PaintEventArgs e)
+                {
+                    e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                    using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(1f, 1f, frame.Width - 2f, frame.Height - 2f), 9f * GdiHelpers.UiScale))
+                    using (SolidBrush b = new SolidBrush(Theme.Input))
+                    using (Pen p = new Pen(Theme.Accent(currentAccent), 1.5f)) { e.Graphics.FillPath(b, path); e.Graphics.DrawPath(p, path); }
+                };
+                TextBox box = new TextBox();
+                box.BorderStyle = BorderStyle.None;
+                box.BackColor = Theme.Input;
+                box.ForeColor = Theme.TextPrimary;
+                box.Font = d.FontText;
+                box.MaxLength = most;
+                box.Text = text;
+                box.AccessibleName = title;
+                box.SetBounds(S(12), (frame.Height - box.PreferredHeight) / 2, frame.Width - S(24), box.PreferredHeight);
+                frame.Controls.Add(box);
+                box.KeyDown += delegate(object s, KeyEventArgs e) { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; d.Finish(DialogResult.OK); } };
+                d.AddButton("OK", width - ThemedDialog.Edge - 204, 130, 98, 32, true, DialogResult.OK);
+                d.AddButton(Lang.T("Abbrechen", "Cancel"), width - ThemedDialog.Edge - 98, 130, 98, 32, false, DialogResult.Cancel);
+                d.ActiveControl = box;
+                box.SelectAll();
+                return d.ShowDialog(equalizerDialog) == DialogResult.OK ? box.Text : null;
+            }
+        }
+
+        // Codes from other people, one for each line. Returns how many were taken; the last one becomes the current sound.
+        private int ImportProfiles(string text)
+        {
+            int taken = 0;
+            if (text == null || text.Length > 65536) return 0;
+            foreach (string line in text.Split('\n'))
+            {
+                if (ownProfiles.Count >= MaxProfiles) break;
+                EqProfile p = EqProfile.Parse(line.Trim().TrimStart('\uFEFF'));
+                if (p == null) continue;
+                EqProfile known = FindProfile(p.Name);
+                if (known != null && known.SameSound(p)) p = known;
+                else
+                {
+                    p.Name = FreeName(p.Name);
+                    ownProfiles.Add(p);
+                }
+                equalizerNow = p.Copy();
+                equalizerOn = true;
+                taken++;
+            }
+            if (taken > 0) SaveEqualizer();
+            return taken;
+        }
+
+        private void ShowEqualizerDialog()
+        {
+            if (equalizerDialog != null) { equalizerDialog.Activate(); return; }
+            const int width = 560, left = ThemedDialog.Edge, wide = width - 2 * left, curveHeight = 236, curveTop = 100, below = curveTop + curveHeight + 12;
+            string title = "Equalizer";
+            ThemedDialog dlg = new ThemedDialog(title, currentAccent, width, below + 82);
+            Color accent = Theme.Accent(currentAccent);
+            DialogButton power = dlg.AddButton("", left, ThemedDialog.ContentTop, 64, 32, true, DialogResult.None);
+            DialogButton choose = dlg.AddButton("", left + 72, ThemedDialog.ContentTop, 250, 32, false, DialogResult.None);
+            DialogButton save = dlg.AddButton(Lang.T("Speichern", "Save"), left + 330, ThemedDialog.ContentTop, 98, 32, false, DialogResult.None);
+            DialogButton more = dlg.AddButton(Lang.T("Mehr", "More"), left + 436, ThemedDialog.ContentTop, wide - 436, 32, false, DialogResult.None);
+            EqCurve curve = dlg.Place(new EqCurve(), left, curveTop, wide, curveHeight);
+            curve.Font = dlg.FontText;
+            curve.Accent = accent;
+
+            Label preampName = dlg.AddText(Lang.T("Vorverstärkung", "Preamp"), left, below, 104, 28, textMuted);
+            preampName.TextAlign = ContentAlignment.MiddleLeft;
+            ModernSlider preamp = dlg.Place(new ModernSlider(), left + 108, below + 4, 236, 20);
+            preamp.FillColor = accent;
+            preamp.FillHoverColor = GdiHelpers.ShiftLightness(accent, 0.06f);
+            preamp.AlwaysShowThumb = true;
+            preamp.AccessibleName = preampName.Text;
+            Label preampText = dlg.AddText("", left + 350, below, 62, 28, textPrimary);
+            preampText.TextAlign = ContentAlignment.MiddleRight;
+            DialogButton auto = dlg.AddButton("Auto", left + 424, below - 1, wide - 424, 30, false, DialogResult.None);
+            tip.SetToolTip(auto, Lang.T("Senkt die Lautstärke so weit, dass nichts verzerrt", "Lowers the volume just enough that nothing gets distorted"));
+            Label state = dlg.AddText("", left, below + 42, wide, 20, textMuted);
+
+            Action show = delegate
+            {
+                power.Glyph = equalizerOn ? Lang.T("An", "On") : Lang.T("Aus", "Off");
+                power.AccessibleName = title + " " + power.Glyph;
+                power.IsPrimary = equalizerOn;
+                choose.Glyph = (equalizerNow.Name != "" ? equalizerNow.Name : Lang.T("Eigene Einstellung", "Own setting")) + "   ▾";
+                choose.AccessibleName = Lang.T("Profil: ", "Profile: ") + equalizerNow.Name;
+                curve.Dimmed = !equalizerOn;
+                curve.SetGains(equalizerNow.Gains);
+                float level = equalizerNow.EffectivePreamp();
+                preamp.SetValue((level + EqProfile.MaxGain) / (2 * EqProfile.MaxGain));
+                preampText.Text = EqCurve.Text2(level) + " dB";
+                auto.IsPrimary = equalizerNow.AutoPreamp;
+                state.Text = EqualizerState();
+                power.Invalidate(); choose.Invalidate(); auto.Invalidate();
+            };
+            // The file is written a moment after the last change, not for every step of the mouse
+            Timer later = new Timer();
+            later.Interval = 600;
+            bool unsaved = false;
+            later.Tick += delegate
+            {
+                if (unsaved) { unsaved = false; SaveEqualizer(); }
+                string now = EqualizerState();
+                if (state.Text != now) state.Text = now;
+            };
+            later.Start();
+            Action changed = delegate { unsaved = true; later.Stop(); later.Start(); UpdateEqualizer(); show(); };
+            Action<EqProfile> take = delegate(EqProfile p) { equalizerNow = p.Copy(); equalizerOn = true; changed(); };
+
+            power.Click += delegate { equalizerOn = !equalizerOn; changed(); };
+            curve.Changed += delegate
+            {
+                Array.Copy(curve.Gains, equalizerNow.Gains, EqProfile.Bands);
+                equalizerNow.Name = "";
+                equalizerOn = true;
+                changed();
+            };
+            preamp.ValueChangedByUser += delegate(object s, float v)
+            {
+                equalizerNow.AutoPreamp = false;
+                equalizerNow.Preamp = (float)Math.Round((v * 2 - 1) * EqProfile.MaxGain * 2) / 2;
+                equalizerNow.Name = "";
+                changed();
+            };
+            auto.Click += delegate
+            {
+                equalizerNow.Preamp = (float)Math.Round(Math.Max(-EqProfile.MaxGain, equalizerNow.EffectivePreamp()) * 10) / 10;
+                equalizerNow.AutoPreamp = !equalizerNow.AutoPreamp;
+                equalizerNow.Name = "";
+                changed();
+            };
+
+            // Pressing a button closes its open menu first, see btnMenu
+            DateTime closed = DateTime.MinValue;
+            bool wasOpen = false;
+            MouseEventHandler pressed = delegate { wasOpen = (DateTime.UtcNow - closed).TotalMilliseconds < 150; };
+            choose.MouseDown += pressed;
+            more.MouseDown += pressed;
+            choose.Click += delegate
+            {
+                if (wasOpen) { wasOpen = false; return; }
+                ContextMenuStrip m = NewMenu(true);
+                m.Closed += delegate { closed = DateTime.UtcNow; };
+                foreach (EqProfile p in ownProfiles) AddProfile(m, p, take);
+                if (ownProfiles.Count > 0) m.Items.Add("-");
+                foreach (EqProfile p in EqProfile.Presets()) AddProfile(m, p, take);
+                m.Show(choose, new Point(0, choose.Height + 2));
+            };
+            save.Click += delegate
+            {
+                string name = AskText(Lang.T("Profil speichern", "Save profile"), Lang.T("Wie soll das Profil heissen?", "What should the profile be called?"), equalizerNow.Name != "" && !IsPresetName(equalizerNow.Name) ? equalizerNow.Name : FreeName(Lang.T("Mein Profil", "My profile")), EqProfile.MaxName);
+                name = EqProfile.CleanName(name);
+                if (name == "") return;
+                if (IsPresetName(name)) name = FreeName(name);
+                EqProfile old = FindProfile(name);
+                if (old == null && ownProfiles.Count >= MaxProfiles) { Tell(title, Lang.T("Mehr als 50 eigene Profile gehen nicht.", "No more than 50 own profiles are possible.")); return; }
+                if (old != null && !old.SameSound(equalizerNow) && !Ask(title, "\"" + old.Name + "\"" + Lang.T(" gibt es schon. Ersetzen?", " already exists. Replace it?"), Lang.T("Ersetzen", "Replace"), Lang.T("Abbrechen", "Cancel"))) return;
+                equalizerNow.Name = name;
+                if (old != null) ownProfiles[ownProfiles.IndexOf(old)] = equalizerNow.Copy();
+                else ownProfiles.Add(equalizerNow.Copy());
+                changed();
+            };
+            more.Click += delegate
+            {
+                if (wasOpen) { wasOpen = false; return; }
+                ContextMenuStrip m = NewMenu(true);
+                m.Closed += delegate { closed = DateTime.UtcNow; };
+                m.Items.Add(Lang.T("Teilen: Code kopieren", "Share: copy code"), null, delegate
+                {
+                    EqProfile p = equalizerNow.Copy();
+                    if (p.Name == "") p.Name = Lang.T("Mein Profil", "My profile");
+                    try { Clipboard.SetText(p.ToCode()); state.Text = Lang.T("Code kopiert. Du kannst ihn jetzt verschicken.", "Code copied. You can send it now."); later.Stop(); later.Interval = 2500; later.Start(); }
+                    catch { }
+                });
+                m.Items.Add(Lang.T("Code einfügen...", "Paste code..."), null, delegate
+                {
+                    string there = "";
+                    try { there = Clipboard.GetText(); } catch { }
+                    string code = AskText(Lang.T("Code einfügen", "Paste code"), Lang.T("Der Code beginnt mit SLEQ1.", "The code starts with SLEQ1."), EqProfile.Parse(there) != null ? there.Trim() : "", 600);
+                    if (code == null) return;
+                    if (ImportProfiles(code) > 0) changed();
+                    else Tell(title, Lang.T("Das ist kein gültiger Code.", "This is not a valid code."));
+                });
+                m.Items.Add("-");
+                m.Items.Add(Lang.T("In Datei speichern...", "Save to file..."), null, delegate { ExportProfile(dlg); });
+                m.Items.Add(Lang.T("Aus Datei laden...", "Load from file..."), null, delegate
+                {
+                    using (OpenFileDialog open = new OpenFileDialog())
+                    {
+                        open.Filter = Lang.T("Equalizer-Profil", "Equalizer profile") + " (*.txt)|*.txt";
+                        if (open.ShowDialog(dlg) != DialogResult.OK) return;
+                        int taken = 0;
+                        try { if (new FileInfo(open.FileName).Length <= 65536) taken = ImportProfiles(File.ReadAllText(open.FileName, Encoding.UTF8)); }
+                        catch (Exception ex) { DebugLog("Equalizer: " + ex.Message); }
+                        if (taken > 0) changed();
+                        else Tell(title, Lang.T("In dieser Datei ist kein gültiges Profil.", "There is no valid profile in this file."));
+                    }
+                });
+                EqProfile own = equalizerNow.Name != "" ? FindProfile(equalizerNow.Name) : null;
+                if (own != null)
+                {
+                    m.Items.Add("-");
+                    m.Items.Add(Lang.T("Profil umbenennen...", "Rename profile..."), null, delegate
+                    {
+                        string name = EqProfile.CleanName(AskText(Lang.T("Profil umbenennen", "Rename profile"), Lang.T("Neuer Name:", "New name:"), own.Name, EqProfile.MaxName));
+                        if (name == "" || name == own.Name) return;
+                        EqProfile same = FindProfile(name);
+                        if ((same != null && same != own) || IsPresetName(name)) name = FreeName(name);
+                        own.Name = equalizerNow.Name = name;
+                        changed();
+                    });
+                    m.Items.Add(Lang.T("Profil löschen", "Delete profile"), null, delegate
+                    {
+                        if (!Ask(title, "\"" + own.Name + "\"" + Lang.T(" wirklich löschen?", ": really delete it?"), Lang.T("Löschen", "Delete"), Lang.T("Abbrechen", "Cancel"))) return;
+                        ownProfiles.Remove(own);
+                        equalizerNow.Name = "";
+                        changed();
+                    });
+                }
+                m.Show(more, new Point(0, more.Height + 2));
+            };
+            later.Tick += delegate { if (later.Interval != 600) later.Interval = 600; };
+
+            dlg.FormClosed += delegate
+            {
+                later.Dispose();
+                if (unsaved) SaveEqualizer();
+                tip.SetToolTip(auto, null);
+                equalizerDialog = null;
+            };
+            show();
+            equalizerDialog = dlg;
+            dlg.ActiveControl = curve;
+            dlg.Show(); // the overlay stays usable meanwhile
+        }
+
+        private void AddProfile(ContextMenuStrip m, EqProfile p, Action<EqProfile> take)
+        {
+            ToolStripMenuItem item = new ToolStripMenuItem(p.Name.Replace("&", "&&"), null, delegate { take(p); });
+            item.Checked = p.Name == equalizerNow.Name;
+            m.Items.Add(item);
+        }
+
+        private void ExportProfile(Form owner)
+        {
+            using (SaveFileDialog d = new SaveFileDialog())
+            {
+                EqProfile p = equalizerNow.Copy();
+                if (p.Name == "") p.Name = Lang.T("Mein Profil", "My profile");
+                string file = "Equalizer " + p.Name;
+                foreach (char c in Path.GetInvalidFileNameChars()) file = file.Replace(c, '_');
+                d.FileName = file + ".txt";
+                d.Filter = Lang.T("Equalizer-Profil", "Equalizer profile") + " (*.txt)|*.txt";
+                if (d.ShowDialog(owner) != DialogResult.OK) return;
+                try { File.WriteAllText(d.FileName, p.ToCode() + "\r\n", new UTF8Encoding(false)); }
+                catch (Exception ex) { Tell("Equalizer", ex.Message); }
             }
         }
 
@@ -10333,11 +10895,13 @@ namespace SpotifyOverlay
             // Menu of the button in the overlay: settings only, everything else has its own button
             mainMenu = NewMenu(false);
             ContextMenuStrip menu = mainMenu;
+            menu.Closed += delegate { mainMenuClosedUtc = DateTime.UtcNow; };
             ToolStripMenuItem signIn = new ToolStripMenuItem(Lang.T("Anmelden", "Sign in"), null, delegate { SwitchAccountAndLogin(); });
             ToolStripMenuItem signOut = new ToolStripMenuItem(Lang.T("Abmelden", "Sign out"), null, delegate { SignOutByUser(); });
             menu.Items.Add(signIn);
             menu.Items.Add(signOut);
             menu.Items.Add("-");
+            menu.Items.Add("Equalizer...", null, delegate { ShowEqualizerDialog(); });
             menu.Items.Add(Lang.T("Tastenkürzel...", "Keyboard shortcuts..."), null, delegate { ShowHotkeyDialog(); });
             ToolStripMenuItem autostart = new ToolStripMenuItem(Lang.T("Beim Einschalten des PCs starten", "Start when the PC turns on"));
             autostart.Click += delegate { SetAutostart(!IsAutostartOn()); };
@@ -12212,6 +12776,7 @@ namespace SpotifyOverlay
         private void StopBackend()
         {
             RestoreHushedVolume(); // Windows remembers the volume of a program, also a silent one
+            Equalizer.Stop(); // the timer starts it again
             StopSoloist();
             try
             {
@@ -12754,9 +13319,766 @@ namespace SpotifyOverlay
         }
     }
 
+    // --- Equalizer ---
+    // The music is played by another program. Windows can hand its sound over (process loopback, since Windows 10 2004), so
+    // neither a driver nor administrator rights are needed: the player itself is turned down to a thousandth (inaudible, but
+    // still exact, because Windows calculates with floating point numbers), its sound is taken, filtered and played from here.
+    internal sealed class EqProfile
+    {
+        public const int Bands = 10;
+        public const float MaxGain = 12f;
+        public const int MaxName = 40;
+        private const string Mark = "SLEQ1";
+        public static readonly float[] Frequencies = new float[] { 31.25f, 62.5f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f };
+
+        public string Name = "";
+        public float[] Gains = new float[Bands];
+        public float Preamp = 0f;
+        public bool AutoPreamp = true; // as low as needed, so that nothing gets distorted
+
+        public EqProfile() { }
+        public EqProfile(string name, params float[] gains) { Name = name; Gains = gains; }
+
+        public EqProfile Copy()
+        {
+            EqProfile p = new EqProfile(Name, (float[])Gains.Clone());
+            p.Preamp = Preamp;
+            p.AutoPreamp = AutoPreamp;
+            return p;
+        }
+
+        public bool SameSound(EqProfile other)
+        {
+            for (int i = 0; i < Bands; i++) if (Math.Abs(Gains[i] - other.Gains[i]) > 0.05f) return false;
+            return AutoPreamp == other.AutoPreamp && (AutoPreamp || Math.Abs(Preamp - other.Preamp) < 0.05f);
+        }
+
+        // One line of text: for the file with the profiles and for sharing. SLEQ1;name;preamp or auto;ten values in dB
+        public string ToCode()
+        {
+            return Mark + ";" + Uri.EscapeDataString(Name) + ";" + (AutoPreamp ? "auto" : Number(Preamp)) + ";" + string.Join(",", Array.ConvertAll<float, string>(Gains, Number));
+        }
+
+        private static string Number(float v) { return v.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture); }
+
+        // Codes come from other people: only exactly this form counts, everything else is refused (null).
+        public static EqProfile Parse(string code) { return Parse(code, false); }
+
+        public static EqProfile Parse(string code, bool nameless)
+        {
+            if (code == null || code.Length > 600) return null;
+            string[] parts = code.Trim().Split(';');
+            if (parts.Length != 4 || parts[0] != Mark) return null;
+            EqProfile p = new EqProfile();
+            try { p.Name = CleanName(Uri.UnescapeDataString(parts[1])); }
+            catch { return null; }
+            if (p.Name == "" && !nameless) return null;
+            p.AutoPreamp = parts[2] == "auto";
+            if (!p.AutoPreamp && !ReadNumber(parts[2], out p.Preamp)) return null;
+            string[] values = parts[3].Split(',');
+            if (values.Length != Bands) return null;
+            for (int i = 0; i < Bands; i++) if (!ReadNumber(values[i], out p.Gains[i])) return null;
+            return p;
+        }
+
+        private static bool ReadNumber(string text, out float value)
+        {
+            value = 0f;
+            if (text.Length == 0 || text.Length > 6) return false;
+            if (!float.TryParse(text, System.Globalization.NumberStyles.AllowLeadingSign | System.Globalization.NumberStyles.AllowDecimalPoint, System.Globalization.CultureInfo.InvariantCulture, out value)) return false;
+            return value >= -MaxGain && value <= MaxGain; // false for NaN too
+        }
+
+        // No control or direction characters, no line breaks, not too long
+        public static string CleanName(string name)
+        {
+            StringBuilder b = new StringBuilder();
+            foreach (char c in name ?? "")
+            {
+                System.Globalization.UnicodeCategory kind = char.GetUnicodeCategory(c);
+                if (kind == System.Globalization.UnicodeCategory.Control || kind == System.Globalization.UnicodeCategory.Format || kind == System.Globalization.UnicodeCategory.LineSeparator || kind == System.Globalization.UnicodeCategory.ParagraphSeparator) continue;
+                b.Append(c);
+            }
+            string clean = b.ToString().Trim();
+            if (clean.Length > MaxName) clean = clean.Substring(0, char.IsHighSurrogate(clean[MaxName - 1]) ? MaxName - 1 : MaxName).Trim();
+            return clean;
+        }
+
+        public static EqProfile[] Presets()
+        {
+            return new EqProfile[] {
+                new EqProfile(Lang.T("Neutral", "Flat"), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+                new EqProfile(Lang.T("Mehr Bass", "Bass boost"), 6, 5.5f, 4.5f, 2.5f, 0.5f, 0, 0, 0, 0, 0),
+                new EqProfile(Lang.T("Weniger Bass", "Less bass"), -7, -6, -4.5f, -2.5f, -0.5f, 0, 0, 0, 0, 0),
+                new EqProfile(Lang.T("Mehr Höhen", "Treble boost"), 0, 0, 0, 0, 0, 0.5f, 2, 3.5f, 5, 5.5f),
+                new EqProfile(Lang.T("Badewanne", "Loudness"), 5.5f, 4.5f, 2.5f, 0, -1.5f, -1.5f, 0, 2.5f, 4.5f, 5),
+                new EqProfile("Pop", -1, 0.5f, 2, 3, 2.5f, 1, 0, 0.5f, 1.5f, 2),
+                new EqProfile("Rock", 4.5f, 3.5f, 2, 0.5f, -1, -0.5f, 1, 2.5f, 3.5f, 4),
+                new EqProfile("Hip-Hop", 5.5f, 5, 3, 1.5f, -0.5f, -0.5f, 1, 1.5f, 2, 2.5f),
+                new EqProfile(Lang.T("Elektronisch", "Electronic"), 5, 4.5f, 2, 0, -2, 0.5f, 1, 2, 4, 4.5f),
+                new EqProfile("Jazz", 3, 2, 1, 1.5f, -1, -1, 0, 1, 2.5f, 3),
+                new EqProfile(Lang.T("Klassik", "Classical"), 3, 2.5f, 1.5f, 0.5f, -0.5f, -0.5f, 0, 1.5f, 2.5f, 3),
+                new EqProfile(Lang.T("Akustisch", "Acoustic"), 3, 3, 2, 0.5f, 1, 1, 2, 2.5f, 2, 1.5f),
+                new EqProfile(Lang.T("Stimme", "Voice"), -5, -4, -2, 0.5f, 2.5f, 4, 4, 3, 1, -1),
+                new EqProfile(Lang.T("Kleine Lautsprecher", "Small speakers"), -6, -2, 3.5f, 4, 2, 0, 1, 2, 3, 2.5f),
+                new EqProfile(Lang.T("Leise am Abend", "Late night"), -4, -3, -1, 1, 2, 2, 1.5f, 1, 0, -1)
+            };
+        }
+
+        // --- Filters: one bell curve for each band (RBJ cookbook) ---
+        public static void Bell(double frequency, double rate, double gain, double[] c)
+        {
+            double a = Math.Pow(10, gain / 40), w = 2 * Math.PI * Math.Min(frequency, rate * 0.45) / rate, alpha = Math.Sin(w) / (2 * 1.2), n = 1 + alpha / a;
+            c[0] = (1 + alpha * a) / n;
+            c[1] = -2 * Math.Cos(w) / n;
+            c[2] = (1 - alpha * a) / n;
+            c[3] = c[1];
+            c[4] = (1 - alpha / a) / n;
+        }
+
+        // Loudness change in dB at a frequency, all bands together, without the preamp
+        public static double Response(float[] gains, double frequency)
+        {
+            const double rate = 48000;
+            double w = 2 * Math.PI * frequency / rate, cos = Math.Cos(w), cos2 = Math.Cos(2 * w), sum = 0;
+            double[] c = new double[5];
+            for (int i = 0; i < Bands; i++)
+            {
+                if (gains[i] == 0f) continue;
+                Bell(Frequencies[i], rate, gains[i], c);
+                double top = c[0] * c[0] + c[1] * c[1] + c[2] * c[2] + 2 * (c[0] * c[1] + c[1] * c[2]) * cos + 2 * c[0] * c[2] * cos2;
+                double bottom = 1 + c[3] * c[3] + c[4] * c[4] + 2 * (c[3] + c[3] * c[4]) * cos + 2 * c[4] * cos2;
+                sum += 10 * Math.Log10(top / bottom);
+            }
+            return sum;
+        }
+
+        public float EffectivePreamp()
+        {
+            if (!AutoPreamp) return Preamp;
+            double most = 0;
+            for (double f = 20; f < 20000; f *= 1.12) most = Math.Max(most, Response(Gains, f));
+            return (float)-most;
+        }
+    }
+
+    internal static class Equalizer
+    {
+        public enum Status { Off, Waiting, Working, Failed }
+
+        private static readonly object gate = new object();
+        private static readonly System.Threading.AutoResetEvent wake = new System.Threading.AutoResetEvent(false);
+        private static System.Threading.Thread worker = null;
+        private static volatile bool quit = false;
+        private static volatile string process = null; // null: off
+        private static volatile float[] target = new float[EqProfile.Bands + 1]; // gains and preamp; replaced as a whole
+        private static volatile Status status = Status.Off;
+        private static volatile string problem = "";
+        private static volatile int gaps = 0;
+
+        public static Status State { get { return status; } }
+        public static string Problem { get { return problem; } }
+        public static int Gaps { get { return gaps; } }
+
+        public static void SetSound(EqProfile p)
+        {
+            float[] t = new float[EqProfile.Bands + 1];
+            Array.Copy(p.Gains, t, EqProfile.Bands);
+            t[EqProfile.Bands] = p.EffectivePreamp();
+            target = t;
+        }
+
+        // null: off. The thread exists only while the equalizer is on.
+        public static void Run(string processName)
+        {
+            lock (gate)
+            {
+                if (process == processName) return;
+                process = processName;
+                if (processName != null && (worker == null || quit))
+                {
+                    if (worker != null) worker.Join(3000);
+                    quit = false;
+                    status = Status.Waiting;
+                    worker = new System.Threading.Thread(Work, 256 * 1024);
+                    worker.IsBackground = true;
+                    worker.SetApartmentState(System.Threading.ApartmentState.MTA);
+                    worker.Priority = System.Threading.ThreadPriority.Highest;
+                    worker.Start();
+                }
+                else if (processName == null) quit = true;
+            }
+            wake.Set();
+        }
+
+        // Before the player or this program ends: the player gets its volume back
+        public static void Stop()
+        {
+            Run(null);
+            System.Threading.Thread w = worker;
+            if (w != null) w.Join(2000);
+        }
+
+        // The music goes on after a pause
+        public static void Wake() { if (process != null) { wokenAt = Environment.TickCount; wake.Set(); } }
+        private static volatile int wokenAt = 0;
+        private static int UntilNext { get { return Environment.TickCount - wokenAt < 4000 ? 60 : 500; } } // right after "play" more often
+
+        private static void Work()
+        {
+            while (!quit)
+            {
+                string name = process;
+                int pause = 1000;
+                try { if (name != null) pause = Play(name); }
+                catch (Exception ex)
+                {
+                    problem = ex.Message;
+                    status = Status.Failed;
+                    pause = 3000;
+                }
+                finally { AudioMixerHelper.SetDuck(null); }
+                if (!quit && pause > 0) wake.WaitOne(pause);
+            }
+            status = Status.Off;
+        }
+
+        // Runs until the player, the output device or the setting changes. Returns the pause in ms until the next try.
+        private static int Play(string name)
+        {
+            const int IdleAfter = 3, SleepAfter = 30; // seconds of silence until the output stops and until everything stops
+            int pid;
+            ISimpleAudioVolume session = AudioMixerHelper.FindSession(name, out pid);
+            if (session == null) { status = Status.Waiting; return UntilNext; }
+
+            IClient input = null, output = null;
+            IntPtr task = IntPtr.Zero;
+            using (System.Threading.AutoResetEvent ready = new System.Threading.AutoResetEvent(false))
+            {
+                try
+                {
+                    // Nothing is playing: do not even start
+                    IMeter meter = (IMeter)session;
+                    float peak;
+                    if (meter.GetPeakValue(out peak) < 0) return 500;
+                    if (peak == 0f) { if (status != Status.Failed) status = Status.Waiting; return UntilNext; }
+
+                    string device;
+                    int rate, channels;
+                    output = OpenOutput(out device, out rate, out channels);
+                    float[] through = Measure(device, rate, channels);
+
+                    Check(output.Initialize(0, AutoConvert, 3000000, 0, Format(rate), IntPtr.Zero));
+                    IRender render = (IRender)Service(output, typeof(IRender));
+                    uint room;
+                    Check(output.GetBufferSize(out room));
+
+                    input = OpenLoopback(pid);
+                    Check(input.Initialize(0, Loopback | ByEvent | AutoConvert, 5000000, 0, Format(rate), IntPtr.Zero));
+                    Check(input.SetEventHandle(ready.SafeWaitHandle.DangerousGetHandle()));
+                    ICapture capture = (ICapture)Service(input, typeof(ICapture));
+                    uint index = 0;
+                    task = AvSetMmThreadCharacteristics("Pro Audio", ref index);
+
+                    int cushion = rate / 25; // 40 ms of music are always in stock
+                    float[] sound = new float[rate]; // half a second
+                    Filter filter = new Filter(rate);
+                    WriteSilence(render, cushion);
+                    Check(input.Start());
+                    Check(output.Start());
+                    AudioMixerHelper.SetDuck(name);
+                    status = Status.Working;
+                    problem = "";
+
+                    int discard = rate / 12; // the sound before the player was turned down
+                    float fade = 0f;
+                    int quiet = 0;
+                    bool idle = false;
+                    int lastCheck = Environment.TickCount;
+                    while (!quit && process == name)
+                    {
+                        ready.WaitOne(200); // every 10 ms; Windows keeps no more than 30 ms
+
+                        float level;
+                        if (session.GetMasterVolume(out level) < 0) return 0;
+                        bool loud = level > AudioMixerHelper.Duck * 1.01f; // someone else has set the volume of the player
+                        if (loud) { AudioMixerHelper.SetDuck(name); discard = rate / 12; fade = 0f; }
+
+                        while (true)
+                        {
+                            IntPtr data;
+                            uint frames, flags;
+                            long place, time;
+                            int hr = capture.GetBuffer(out data, out frames, out flags, out place, out time);
+                            if (hr < 0) return 0;
+                            if (hr != 0 || frames == 0) break;
+                            int n = (int)Math.Min(frames, (uint)(sound.Length / 2));
+                            bool silent = (flags & 2) != 0;
+                            if (silent) Array.Clear(sound, 0, 2 * n); else Marshal.Copy(data, sound, 0, 2 * n);
+                            Check(capture.ReleaseBuffer(frames));
+
+                            float most = 0f;
+                            for (int i = 0; i < 2 * n; i++) { float v = Math.Abs(sound[i]); if (v > most) most = v; }
+                            // Louder than the player turned down can be: it is still audible itself, so nothing may come from here
+                            if (most > AudioMixerHelper.Duck * 2.5f * Math.Max(through[0], through[1])) { discard = Math.Max(discard, n); fade = 0f; }
+                            if (discard > 0) { discard -= n; Array.Clear(sound, 0, 2 * n); most = 0f; }
+
+                            if (most < AudioMixerHelper.Duck * 1e-5f) most = 0f; // below -100 dB
+                            quiet = most > 0f ? 0 : quiet + n;
+                            if (idle)
+                            {
+                                if (most == 0f) continue;
+                                idle = false;
+                                WriteSilence(render, cushion);
+                                Check(output.Start());
+                            }
+                            uint stock;
+                            Check(output.GetCurrentPadding(out stock));
+                            if (quiet > IdleAfter * rate && discard <= 0)
+                            {
+                                if (stock > 0) continue;
+                                idle = true;
+                                Check(output.Stop());
+                                Check(output.Reset());
+                                filter.Clear();
+                                continue;
+                            }
+                            if (stock == 0) { WriteSilence(render, cushion); stock = (uint)cushion; if (most > 0f) gaps++; }
+                            if (most == 0f && stock > 2 * cushion) continue; // catches up during a silence
+                            if (stock + n > room) { gaps++; continue; }
+
+                            filter.Set(target, n);
+                            fade = filter.Apply(sound, n, 1f / (AudioMixerHelper.Duck * through[0]), 1f / (AudioMixerHelper.Duck * through[1]), fade);
+                            IntPtr to;
+                            Check(render.GetBuffer((uint)n, out to));
+                            Marshal.Copy(sound, 0, to, 2 * n);
+                            Check(render.ReleaseBuffer((uint)n, 0));
+                        }
+
+                        if (idle && quiet > SleepAfter * (long)rate) { status = Status.Waiting; return UntilNext; }
+                        int now = Environment.TickCount;
+                        if (now - lastCheck > 1000)
+                        {
+                            lastCheck = now;
+                            if (DefaultDevice() != device) return 0;
+                            int state;
+                            if (((ISessionState)session).GetState(out state) < 0 || state == 2) return 0;
+                            // After a restart the player has a new session
+                            int samePid;
+                            ISimpleAudioVolume current = AudioMixerHelper.FindSession(name, out samePid);
+                            if (current != null) Marshal.ReleaseComObject(current);
+                            if (current != null && samePid != pid) return 0;
+                        }
+                    }
+                    return 0;
+                }
+                finally
+                {
+                    if (output != null) { output.Stop(); Marshal.ReleaseComObject(output); }
+                    if (input != null) { input.Stop(); Marshal.ReleaseComObject(input); }
+                    if (task != IntPtr.Zero) AvRevertMmThreadCharacteristics(task);
+                    Marshal.ReleaseComObject(session);
+                }
+            }
+        }
+
+        internal sealed class Filter
+        {
+            private readonly int rate;
+            private readonly float[] now = new float[EqProfile.Bands + 1];
+            private readonly double[][] c = new double[EqProfile.Bands][];
+            private readonly double[] memory = new double[EqProfile.Bands * 4];
+            private double gain = 1.0, nextGain = 1.0;
+            private float envelope = 0f;
+            private bool first = true;
+
+            public Filter(int rate)
+            {
+                this.rate = rate;
+                for (int i = 0; i < c.Length; i++) c[i] = new double[5];
+            }
+
+            public void Clear() { Array.Clear(memory, 0, memory.Length); envelope = 0f; }
+
+            // Glides to new values, so that moving a control makes no noise
+            public void Set(float[] want, int frames)
+            {
+                float step = first ? 1f : Math.Min(1f, frames / (rate * 0.03f));
+                for (int i = 0; i <= EqProfile.Bands; i++)
+                {
+                    if (now[i] == want[i] && !first) continue;
+                    now[i] = Math.Abs(want[i] - now[i]) < 0.02f ? want[i] : now[i] + (want[i] - now[i]) * step;
+                    if (i < EqProfile.Bands) EqProfile.Bell(EqProfile.Frequencies[i], rate, now[i], c[i]);
+                }
+                nextGain = Math.Pow(10, now[EqProfile.Bands] / 20);
+                if (first) gain = nextGain;
+                first = false;
+            }
+
+            public float Apply(float[] s, int frames, float left, float right, float fade)
+            {
+                for (int b = 0; b < EqProfile.Bands; b++)
+                {
+                    if (now[b] == 0f) { Array.Clear(memory, b * 4, 4); continue; }
+                    double c0 = c[b][0], c1 = c[b][1], c2 = c[b][2], c3 = c[b][3], c4 = c[b][4];
+                    for (int side = 0; side < 2; side++)
+                    {
+                        double m1 = memory[b * 4 + side * 2], m2 = memory[b * 4 + side * 2 + 1];
+                        for (int i = side; i < 2 * frames; i += 2)
+                        {
+                            double x = s[i], y = c0 * x + m1;
+                            m1 = c1 * x - c3 * y + m2;
+                            m2 = c2 * x - c4 * y;
+                            s[i] = (float)y;
+                        }
+                        // Numbers close to zero would make the processor slow
+                        memory[b * 4 + side * 2] = Math.Abs(m1) < 1e-18 ? 0 : m1;
+                        memory[b * 4 + side * 2 + 1] = Math.Abs(m2) < 1e-18 ? 0 : m2;
+                    }
+                }
+                double gainStep = (nextGain - gain) / frames;
+                float fadeStep = 1f / (rate * 0.05f), release = (float)Math.Exp(-1.0 / (rate * 0.12));
+                for (int i = 0; i < 2 * frames; i += 2)
+                {
+                    gain += gainStep;
+                    if (fade < 1f) fade = Math.Min(1f, fade + fadeStep);
+                    float l = (float)(s[i] * left * gain), r = (float)(s[i + 1] * right * gain);
+                    // Limiter: never above full level, whatever is set
+                    float a = Math.Max(Math.Abs(l), Math.Abs(r));
+                    envelope = a > envelope ? a : envelope * release;
+                    float k = envelope > 0.99f ? 0.99f / envelope * fade : fade;
+                    s[i] = l * k;
+                    s[i + 1] = r * k;
+                }
+                gain = nextGain;
+                if (envelope < 1e-12f) envelope = 0f;
+                return fade;
+            }
+        }
+
+        // Devices with more than two channels change the level on the way (surround, headsets). A tone far below the hearing
+        // threshold, played and taken by this program itself, shows how much, for the left and the right side.
+        private static string measured = "";
+        private static float[] measuredThrough = null;
+
+        private static float[] Measure(string device, int rate, int channels)
+        {
+            string key = device + "|" + rate + "|" + channels;
+            if (measured != key) { measuredThrough = Measure(rate); measured = key; }
+            return measuredThrough;
+        }
+
+        private static float[] Measure(int rate)
+        {
+            const double loud = 1e-4;
+            string device;
+            int same, channels;
+            IClient tone = null, ear = null;
+            try
+            {
+                tone = OpenOutput(out device, out same, out channels);
+                Guid own = new Guid("5d1c5e0e-9a55-4c0f-8f0e-3b1f6f3f1a77"); // a session of its own, so that nobody has turned it down
+                IntPtr id = Marshal.AllocHGlobal(16);
+                try
+                {
+                    Marshal.Copy(own.ToByteArray(), 0, id, 16);
+                    Check(tone.Initialize(0, AutoConvert, 10000000, 0, Format(rate), id));
+                }
+                finally { Marshal.FreeHGlobal(id); }
+                Guid none = Guid.Empty;
+                ISimpleAudioVolume volume = (ISimpleAudioVolume)Service(tone, typeof(ISimpleAudioVolume));
+                volume.SetMasterVolume(1f, ref none);
+                volume.SetMute(false, ref none);
+                IRender render = (IRender)Service(tone, typeof(IRender));
+                int length = rate * 45 / 100;
+                float[] s = new float[2 * length];
+                double w = 2 * Math.PI * 1000 / rate;
+                for (int i = 0; i < length; i++) s[2 * i] = s[2 * i + 1] = (float)(loud * Math.Sin(w * i));
+                IntPtr to;
+                Check(render.GetBuffer((uint)length, out to));
+                Marshal.Copy(s, 0, to, s.Length);
+                Check(render.ReleaseBuffer((uint)length, 0));
+
+                ear = OpenLoopback(Process.GetCurrentProcess().Id);
+                Check(ear.Initialize(0, Loopback | AutoConvert, 10000000, 0, Format(rate), IntPtr.Zero));
+                ICapture capture = (ICapture)Service(ear, typeof(ICapture));
+                Check(ear.Start());
+                Check(tone.Start());
+                List<float> taken = new List<float>(rate);
+                int began = Environment.TickCount;
+                while (Environment.TickCount - began < 400)
+                {
+                    System.Threading.Thread.Sleep(5);
+                    IntPtr data;
+                    uint frames, flags;
+                    long place, time;
+                    int hr = capture.GetBuffer(out data, out frames, out flags, out place, out time);
+                    Check(hr);
+                    if (hr != 0 || frames == 0) continue;
+                    float[] part = new float[2 * frames];
+                    if ((flags & 2) == 0) Marshal.Copy(data, part, 0, part.Length);
+                    taken.AddRange(part);
+                    Check(capture.ReleaseBuffer(frames));
+                }
+                int n = rate * 15 / 100; // the last 150 ms of it
+                float[] through = new float[2];
+                if (taken.Count < 2 * n) throw new Exception("measure: no sound");
+                for (int side = 0; side < 2; side++)
+                {
+                    double sin = 0, cos = 0;
+                    int from = taken.Count - 2 * n;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double x = taken[from + 2 * i + side];
+                        sin += x * Math.Sin(w * i);
+                        cos += x * Math.Cos(w * i);
+                    }
+                    through[side] = (float)(2 * Math.Sqrt(sin * sin + cos * cos) / n / loud);
+                    if (!(through[side] > 0.02f && through[side] < 8f)) throw new Exception("measure: " + through[side].ToString("0.000"));
+                }
+                return through;
+            }
+            finally
+            {
+                if (tone != null) { tone.Stop(); Marshal.ReleaseComObject(tone); }
+                if (ear != null) { ear.Stop(); Marshal.ReleaseComObject(ear); }
+            }
+        }
+
+        // --- Windows ---
+        private const uint Loopback = 0x20000, ByEvent = 0x40000, AutoConvert = 0x88000000;
+
+        private static void Check(int hr) { if (hr < 0) Marshal.ThrowExceptionForHR(hr); }
+
+        // Two channels, floating point; WAVEFORMATEX, kept for the whole run
+        private static byte[] Format(int rate)
+        {
+            byte[] f = new byte[18];
+            BitConverter.GetBytes((short)3).CopyTo(f, 0);
+            BitConverter.GetBytes((short)2).CopyTo(f, 2);
+            BitConverter.GetBytes(rate).CopyTo(f, 4);
+            BitConverter.GetBytes(rate * 8).CopyTo(f, 8);
+            BitConverter.GetBytes((short)8).CopyTo(f, 12);
+            BitConverter.GetBytes((short)32).CopyTo(f, 14);
+            return f;
+        }
+
+        private static void WriteSilence(IRender render, int frames)
+        {
+            IntPtr to;
+            Check(render.GetBuffer((uint)frames, out to));
+            Check(render.ReleaseBuffer((uint)frames, 2));
+        }
+
+        private static object Service(IClient c, Type t)
+        {
+            Guid id = t.GUID;
+            object o;
+            Check(c.GetService(ref id, out o));
+            return o;
+        }
+
+        private static string DefaultDevice()
+        {
+            IDevice d;
+            IDevices all = (IDevices)new DeviceEnumerator();
+            try
+            {
+                if (all.GetDefaultAudioEndpoint(0, 1, out d) < 0) return "";
+                string id;
+                d.GetId(out id);
+                Marshal.ReleaseComObject(d);
+                return id;
+            }
+            finally { Marshal.ReleaseComObject(all); }
+        }
+
+        private static IClient OpenOutput(out string device, out int rate, out int channels)
+        {
+            IDevice d;
+            IDevices all = (IDevices)new DeviceEnumerator();
+            Check(all.GetDefaultAudioEndpoint(0, 1, out d));
+            Marshal.ReleaseComObject(all);
+            Check(d.GetId(out device));
+            Guid id = typeof(IClient).GUID;
+            object o;
+            Check(d.Activate(ref id, 23, IntPtr.Zero, out o));
+            Marshal.ReleaseComObject(d);
+            IntPtr mix;
+            Check(((IClient)o).GetMixFormat(out mix));
+            channels = Marshal.ReadInt16(mix, 2);
+            rate = Marshal.ReadInt32(mix, 4);
+            Marshal.FreeCoTaskMem(mix);
+            return (IClient)o;
+        }
+
+        private static IClient OpenLoopback(int pid)
+        {
+            // AUDIOCLIENT_ACTIVATION_PARAMS in a PROPVARIANT: the sound of this process and its children
+            IntPtr mem = Marshal.AllocHGlobal(12 + 24);
+            try
+            {
+                for (int i = 0; i < 36; i += 4) Marshal.WriteInt32(mem, i, 0);
+                Marshal.WriteInt32(mem, 0, 1);
+                Marshal.WriteInt32(mem, 4, pid);
+                IntPtr blob = new IntPtr(mem.ToInt64() + 12);
+                Marshal.WriteInt16(blob, 0, 65);
+                Marshal.WriteInt32(blob, 8, 12);
+                Marshal.WriteIntPtr(blob, IntPtr.Size == 8 ? 16 : 12, mem);
+                Guid id = typeof(IClient).GUID;
+                Opened opened = new Opened();
+                IOperation op;
+                Check(ActivateAudioInterfaceAsync("VAD\\Process_Loopback", ref id, blob, opened, out op));
+                if (!opened.Done.WaitOne(3000)) throw new Exception("loopback: timeout");
+                int hr;
+                object o;
+                Check(op.GetActivateResult(out hr, out o));
+                Check(hr);
+                return (IClient)o;
+            }
+            finally { Marshal.FreeHGlobal(mem); }
+        }
+
+        private sealed class Opened : IOpened, IAgile
+        {
+            public readonly System.Threading.ManualResetEvent Done = new System.Threading.ManualResetEvent(false);
+            public void ActivateCompleted(IOperation op) { Done.Set(); }
+        }
+
+        [DllImport("Mmdevapi.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+        private static extern int ActivateAudioInterfaceAsync(string path, ref Guid iid, IntPtr parameters, IOpened done, out IOperation op);
+        [DllImport("avrt.dll", CharSet = CharSet.Unicode, EntryPoint = "AvSetMmThreadCharacteristicsW")]
+        private static extern IntPtr AvSetMmThreadCharacteristics(string task, ref uint index);
+        [DllImport("avrt.dll")]
+        private static extern bool AvRevertMmThreadCharacteristics(IntPtr handle);
+
+        [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+        private class DeviceEnumerator { }
+
+        [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IDevices
+        {
+            int NotImpl1();
+            [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IDevice device);
+        }
+
+        [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IDevice
+        {
+            [PreserveSig] int Activate(ref Guid iid, int context, IntPtr parameters, [MarshalAs(UnmanagedType.IUnknown)] out object o);
+            int NotImpl1();
+            [PreserveSig] int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
+        }
+
+        [ComImport, Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IClient
+        {
+            [PreserveSig] int Initialize(int share, uint flags, long duration, long period, [MarshalAs(UnmanagedType.LPArray)] byte[] format, IntPtr session);
+            [PreserveSig] int GetBufferSize(out uint frames);
+            [PreserveSig] int GetStreamLatency(out long latency);
+            [PreserveSig] int GetCurrentPadding(out uint frames);
+            [PreserveSig] int IsFormatSupported(int share, IntPtr format, out IntPtr closest);
+            [PreserveSig] int GetMixFormat(out IntPtr format);
+            [PreserveSig] int GetDevicePeriod(out long normal, out long least);
+            [PreserveSig] int Start();
+            [PreserveSig] int Stop();
+            [PreserveSig] int Reset();
+            [PreserveSig] int SetEventHandle(IntPtr handle);
+            [PreserveSig] int GetService(ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object o);
+        }
+
+        [ComImport, Guid("F294ACFC-3146-4483-A7BF-ADDCA7C260E2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IRender
+        {
+            [PreserveSig] int GetBuffer(uint frames, out IntPtr data);
+            [PreserveSig] int ReleaseBuffer(uint frames, uint flags);
+        }
+
+        [ComImport, Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface ICapture
+        {
+            [PreserveSig] int GetBuffer(out IntPtr data, out uint frames, out uint flags, out long place, out long time);
+            [PreserveSig] int ReleaseBuffer(uint frames);
+        }
+
+        [ComImport, Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IMeter
+        {
+            [PreserveSig] int GetPeakValue(out float peak);
+        }
+
+        [ComImport, Guid("F4B1A599-7266-4319-A8CA-E70ACB11E8CD"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface ISessionState
+        {
+            [PreserveSig] int GetState(out int state);
+        }
+
+        [ComImport, Guid("41D949AB-9862-444A-80F6-C261334DA5EB"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IOpened { void ActivateCompleted(IOperation op); }
+
+        [ComImport, Guid("72A22D78-CDE4-431D-B8CC-843A71199B6D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IOperation { [PreserveSig] int GetActivateResult(out int hr, [MarshalAs(UnmanagedType.IUnknown)] out object o); }
+
+        [ComImport, Guid("94ea2b94-e9cc-49e0-c0ff-ee64ca8f5b90"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAgile { }
+    }
+
+    [ComImport, Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface ISimpleAudioVolume
+    {
+        [PreserveSig]
+        int SetMasterVolume(float fLevel, ref Guid EventContext);
+        [PreserveSig]
+        int GetMasterVolume(out float pfLevel);
+        [PreserveSig]
+        int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, ref Guid EventContext);
+        [PreserveSig]
+        int GetMute([MarshalAs(UnmanagedType.Bool)] out bool pbMute);
+    }
+
     // --- Native WASAPI Per-App Volume Mixer (controls ONLY spotify_player.exe) ---
     internal static class AudioMixerHelper
     {
+        // While the equalizer plays the music, the player itself is turned down to this part of the volume that is set.
+        // The app never sets a volume that low, so after a crash it is clear that the volume has to be put right again.
+        public const float Duck = 0.001f;
+        private static volatile string ducked = null;
+
+        // null: no program is turned down any more
+        public static void SetDuck(string processName)
+        {
+            lock (applyLock)
+            {
+                string before = ducked;
+                ducked = processName;
+                if (before != null && before != processName) Reapply(before);
+                if (processName != null) Reapply(processName);
+            }
+        }
+
+        private static void Reapply(string processName)
+        {
+            ISimpleAudioVolume vol = GetVolumeObject(processName);
+            if (vol == null) return;
+            try
+            {
+                float level;
+                if (vol.GetMasterVolume(out level) < 0) return;
+                Guid g = Guid.Empty;
+                vol.SetMasterVolume(Part(processName) * Real(level), ref g);
+            }
+            catch { }
+            finally { Marshal.ReleaseComObject(vol); }
+        }
+
+        private static float Part(string processName) { return string.Equals(ducked, processName, StringComparison.OrdinalIgnoreCase) ? Duck : 1f; }
+        private static float Real(float level) { return level <= Duck * 1.01f ? Math.Min(1f, level / Duck) : level; }
+
+        public static ISimpleAudioVolume FindSession(string processName, out int pid)
+        {
+            return GetVolumeObject(processName, out pid);
+        }
+
         public static float GetAppVolume(string processName)
         {
             ISimpleAudioVolume vol = GetVolumeObject(processName);
@@ -12768,7 +14090,8 @@ namespace SpotifyOverlay
                 if (muted) return 0f;
                 float level;
                 vol.GetMasterVolume(out level);
-                return level;
+                if (level > 0f && level <= Duck * 1.01f && Part(processName) == 1f) lock (applyLock) { Reapply(processName); } // left over from a crash
+                return Real(level);
             }
             catch { return -1f; }
             finally { Marshal.ReleaseComObject(vol); }
@@ -12848,15 +14171,15 @@ namespace SpotifyOverlay
 
         private static bool Apply(string processName, float level)
         {
-            if (level < 0f) level = 0f;
+            if (level <= 0.005f) level = 0f;
             if (level > 1f) level = 1f;
             ISimpleAudioVolume vol = GetVolumeObject(processName);
             if (vol == null) return false;
             try
             {
                 Guid g = Guid.Empty;
-                vol.SetMasterVolume(level, ref g);
-                vol.SetMute(level <= 0.005f, ref g);
+                vol.SetMasterVolume(level * Part(processName), ref g);
+                vol.SetMute(level == 0f, ref g);
                 return true;
             }
             catch { return false; }
@@ -12865,6 +14188,13 @@ namespace SpotifyOverlay
 
         private static ISimpleAudioVolume GetVolumeObject(string processName)
         {
+            int pid;
+            return GetVolumeObject(processName, out pid);
+        }
+
+        private static ISimpleAudioVolume GetVolumeObject(string processName, out int foundPid)
+        {
+            foundPid = 0;
             IMMDeviceEnumerator deviceEnumerator = null;
             IMMDevice speakers = null;
             IAudioSessionManager2 mgr = null;
@@ -12903,6 +14233,7 @@ namespace SpotifyOverlay
                                 if (name == "") using (Process p = Process.GetProcessById((int)pid)) name = p.ProcessName; // slow
                                 if (string.Equals(name, processName, StringComparison.OrdinalIgnoreCase))
                                 {
+                                    foundPid = (int)pid;
                                     return ctl as ISimpleAudioVolume;
                                 }
                             }
@@ -12979,17 +14310,5 @@ namespace SpotifyOverlay
             int GetProcessId(out uint pRetVal);
         }
 
-        [Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface ISimpleAudioVolume
-        {
-            [PreserveSig]
-            int SetMasterVolume(float fLevel, ref Guid EventContext);
-            [PreserveSig]
-            int GetMasterVolume(out float pfLevel);
-            [PreserveSig]
-            int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, ref Guid EventContext);
-            [PreserveSig]
-            int GetMute([MarshalAs(UnmanagedType.Bool)] out bool pbMute);
-        }
     }
 }
