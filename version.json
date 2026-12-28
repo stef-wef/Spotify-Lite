@@ -1,7 +1,7 @@
 {
-  "version": "1.10.0",
-  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/452e31ae729b75cff24d9499b2071c039d92a37c/release/Spotify_Lite.zip",
-  "sha256": "d176485377cbfc78c9b0704cc2a8b31a159be9f298163a2e485a1ae57cbce750",
-  "notes": "• Neu: Equalizer mit 10 Reglern und 15 fertigen Einstellungen, zu finden bei den drei Punkten\n• Eigene Equalizer-Profile speichern und als Code oder Datei teilen\n• Der Equalizer wirkt auf Musik, die Spotify Lite auf diesem PC abspielt (ab Windows 10 Version 2004), nicht auf Handy, Lautsprecher oder die normale Spotify-App\n• Die Lichtwelle beim Songwechsel läuft jetzt über die ganze App\n• Tastenkürzel lassen sich wieder einstellen\n• Ein zweiter Klick auf die drei Punkte schliesst das Menü",
-  "notes_en": "• New: equalizer with 10 bands and 15 ready-made settings, in the menu with the three dots\n• Save your own equalizer profiles and share them as a code or a file\n• The equalizer works on music that Spotify Lite plays on this PC (Windows 10 version 2004 or later), not on phones, speakers or the normal Spotify app\n• The wave of light at a song change now runs over the whole app\n• Shortcuts can be set again\n• A second click on the three dots closes the menu"
+  "version": "1.10.1",
+  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/d6b2e9fb037ff503966be21b11320bee270fd26e/release/Spotify_Lite.zip",
+  "sha256": "3dc30667d50e4c4704030197880c42a2203bf6f773ffa4c8e02a34859a36a919",
+  "notes": "• Equalizer in neuem Design: bewegte Balken zur Musik, An/Aus-Schalter und Pfeile zum Durchschalten der Profile\n• Der offene Equalizer wechselt die Farbe jetzt sofort mit dem Song\n• Die Lichtwelle beim Songwechsel läuft wieder nur oben\n• Beim Einschalten des PCs zeigt sich die App jetzt, statt unsichtbar zu starten",
+  "notes_en": "• Equalizer with a new design: bars that move with the music, an on/off switch and arrows to step through the profiles\n• The open equalizer now changes its color together with the song\n• The wave of light at a song change runs only at the top again\n• When the PC turns on, the app now shows itself instead of starting hidden"
 }
