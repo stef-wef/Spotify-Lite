@@ -604,6 +604,133 @@ namespace SpotifyOverlay
             using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(0, 0, c.Width, c.Height), radius)) c.Region = new Region(path);
             if (old != null) old.Dispose();
         }
+
+        [DllImport("user32.dll")] private static extern bool SystemParametersInfo(int action, int param, ref bool value, int flags);
+
+        // Switched off in Windows: nothing fades or glides
+        public static bool Animated
+        {
+            get
+            {
+                bool on = true;
+                SystemParametersInfo(0x1042, 0, ref on, 0);
+                return on;
+            }
+        }
+    }
+
+    // --- Menus, dialogs and their pages fade out instead of being gone at once ---
+    // A copy of the window as it looked last fades above the place where it was. The window itself is closed right away,
+    // so nothing waits for the picture, and clicks go through it. The fading runs beside the UI thread, because closing
+    // often starts something that keeps that one busy for a moment.
+    internal sealed class FadingCopy : NativeWindow
+    {
+        [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
+        [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+        [DllImport("user32.dll")] private static extern IntPtr GetWindowDC(IntPtr hwnd);
+        [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
+        [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hwnd, int how);
+        [DllImport("user32.dll")] private static extern bool ValidateRect(IntPtr hwnd, IntPtr rect);
+        [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hwnd, int msg, IntPtr w, IntPtr l);
+        [DllImport("user32.dll")] private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, int key, byte alpha, int flags);
+        [DllImport("user32.dll")] private static extern int GetWindowRgn(IntPtr hwnd, IntPtr region);
+        [DllImport("user32.dll")] private static extern int SetWindowRgn(IntPtr hwnd, IntPtr region, bool redraw);
+        [DllImport("gdi32.dll")] private static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
+        [DllImport("gdi32.dll")] private static extern bool BitBlt(IntPtr to, int x, int y, int w, int h, IntPtr from, int fromX, int fromY, int how);
+        [DllImport("gdi32.dll")] private static extern IntPtr CreateCompatibleDC(IntPtr dc);
+        [DllImport("gdi32.dll")] private static extern IntPtr CreateCompatibleBitmap(IntPtr dc, int w, int h);
+        [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr dc);
+        [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
+        [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr obj);
+        [DllImport("dwmapi.dll")] private static extern int DwmFlush();
+
+        private const int WM_CLOSE = 0x10, WM_PAINT = 0xF, WM_ERASEBKGND = 0x14, WM_NCDESTROY = 0x82;
+        private static readonly List<FadingCopy> open = new List<FadingCopy>(); // UI thread; Windows Forms itself does not keep them
+        private IntPtr dc, picture, oldObject;
+        private int width, height;
+
+        public static void Leave(IntPtr window, Color border, double opacity, float ms)
+        {
+            RECT r;
+            if (opacity < 0.05 || !WindowLook.Animated || !GetWindowRect(window, out r) || r.Right <= r.Left || r.Bottom <= r.Top) return;
+            try { new FadingCopy().Start(window, r, border, opacity, ms); }
+            catch (System.ComponentModel.Win32Exception) { } // no window for it: then without fading
+        }
+
+        private void Start(IntPtr window, RECT r, Color border, double opacity, float ms)
+        {
+            width = r.Right - r.Left;
+            height = r.Bottom - r.Top;
+            CreateParams cp = new CreateParams();
+            cp.X = r.Left;
+            cp.Y = r.Top;
+            cp.Width = width;
+            cp.Height = height;
+            cp.Style = unchecked((int)0x80000000);
+            cp.ClassStyle = 0x20000; // shadow, as the window had
+            cp.ExStyle = 0x80000 | 0x20 | 0x8000000 | 0x80 | 0x8; // see DrawerGhost
+            CreateHandle(cp);
+            open.Add(this);
+
+            IntPtr from = GetWindowDC(window);
+            dc = CreateCompatibleDC(from);
+            picture = CreateCompatibleBitmap(from, width, height);
+            oldObject = SelectObject(dc, picture);
+            BitBlt(dc, 0, 0, width, height, from, 0, 0, 0xCC0020);
+            ReleaseDC(window, from);
+
+            if (!WindowLook.Round(this.Handle, border))
+            {
+                IntPtr region = CreateRectRgn(0, 0, 0, 0); // the corners cut off
+                if (GetWindowRgn(window, region) < 2 || SetWindowRgn(this.Handle, region, false) == 0) DeleteObject(region);
+            }
+            SetLayeredWindowAttributes(this.Handle, 0, (byte)(255 * opacity), 2);
+            ShowWindow(this.Handle, 8); // without activating it
+            Draw();
+
+            IntPtr copy = this.Handle;
+            // A thread of its own: the shared ones may all be waiting for the network, and the copy would stay on the screen
+            System.Threading.Thread fade = new System.Threading.Thread(delegate()
+            {
+                Stopwatch since = Stopwatch.StartNew();
+                for (float t = 0f; t < 1f; t = since.ElapsedMilliseconds / ms)
+                {
+                    SetLayeredWindowAttributes(copy, 0, (byte)(255 * opacity * (1f - t * t * (3f - 2f * t))), 2);
+                    if (DwmFlush() != 0) System.Threading.Thread.Sleep(10); // with each picture of the screen
+                }
+                SetLayeredWindowAttributes(copy, 0, 0, 2);
+                PostMessage(copy, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+            });
+            fade.IsBackground = true;
+            fade.Start();
+        }
+
+        private void Draw()
+        {
+            IntPtr to = GetWindowDC(this.Handle);
+            BitBlt(to, 0, 0, width, height, dc, 0, 0, 0xCC0020);
+            ReleaseDC(this.Handle, to);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_ERASEBKGND) { m.Result = new IntPtr(1); return; }
+            if (m.Msg == WM_PAINT)
+            {
+                if (dc != IntPtr.Zero) Draw();
+                ValidateRect(this.Handle, IntPtr.Zero);
+                return;
+            }
+            if (m.Msg == WM_NCDESTROY)
+            {
+                open.Remove(this);
+                SelectObject(dc, oldObject);
+                DeleteObject(picture);
+                DeleteDC(dc);
+                dc = IntPtr.Zero;
+            }
+            base.WndProc(ref m);
+        }
     }
 
     internal class MediaItem
@@ -3277,6 +3404,8 @@ namespace SpotifyOverlay
                 m.BackColor = Theme.MenuBack;
                 if (m.IsHandleCreated) rounded = WindowLook.Round(m.Handle, Theme.RowBorder);
             };
+            // There at once as it is needed now, but it leaves softly
+            m.Closing += delegate { if (m.Visible) FadingCopy.Leave(m.Handle, Theme.RowBorder, 1.0, 130f); };
             m.Opened += delegate { if (!rounded) WindowLook.CutCorners(m, 8f * M); };
             // The device menu gets more entries while it is open
             m.SizeChanged += delegate { if (!rounded && m.Visible) WindowLook.CutCorners(m, 8f * M); };
@@ -3312,7 +3441,10 @@ namespace SpotifyOverlay
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
         {
             e.TextColor = e.Item.Enabled ? Theme.ButtonText : Theme.TextDim;
-            e.TextRectangle = new Rectangle(e.TextRectangle.X, 0, e.TextRectangle.Width, e.Item.Height - 1);
+            // Without room for check marks the text would stand at the very edge of the highlight
+            ToolStripDropDownMenu menu = e.ToolStrip as ToolStripDropDownMenu;
+            int inset = menu != null && !menu.ShowImageMargin ? Px(6) : 0;
+            e.TextRectangle = new Rectangle(e.TextRectangle.X + inset, 0, e.TextRectangle.Width, e.Item.Height - 1);
             e.TextFormat |= TextFormatFlags.VerticalCenter;
             base.OnRenderItemText(e);
         }
@@ -3331,7 +3463,7 @@ namespace SpotifyOverlay
         protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
         {
             Rectangle r = e.ImageRectangle;
-            float cx = r.X + r.Width / 2f + 3f * M, cy = e.Item.Height / 2f;
+            float cx = r.X + r.Width / 2f + 4f * M, cy = e.Item.Height / 2f;
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             using (Pen p = RoundPen(Theme.Green, 2f * M))
             {
@@ -3410,6 +3542,76 @@ namespace SpotifyOverlay
         }
     }
 
+    // --- Text in dialogs ---
+    // Starts exactly at its left edge, in line with the buttons (a Label of Windows Forms keeps a few pixels free), with
+    // a little more room between the lines. An empty line counts half, and the lines of a numbered step stand below its text.
+    internal class DialogText : Label
+    {
+        private const TextFormatFlags Plain = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
+
+        private struct Line { public string Text; public int X, Y; }
+
+        private static int WidthOf(string s, Font font) { return TextRenderer.MeasureText(s, font, Size.Empty, Plain).Width; }
+
+        private static List<Line> Wrap(string text, Font font, int width, out int height)
+        {
+            List<Line> lines = new List<Line>();
+            int letters = TextRenderer.MeasureText("Xg", font, Size.Empty, Plain).Height, step = (int)Math.Round(letters * 1.14f), y = 0;
+            height = 0;
+            foreach (string raw in (text ?? "").Replace("\r", "").Split('\n'))
+            {
+                if (raw.Trim() == "") { y += step / 2; continue; }
+                Match number = Regex.Match(raw, @"^\d+\. ");
+                int indent = number.Success ? WidthOf(raw.Substring(0, number.Length) + "x", font) - WidthOf("x", font) : 0, x = 0;
+                string rest = raw;
+                while (rest != "")
+                {
+                    int fits = rest.Length;
+                    while (WidthOf(rest.Substring(0, fits), font) > width - x)
+                    {
+                        int space = fits > 1 ? rest.LastIndexOf(' ', fits - 1) : -1;
+                        if (space <= (x == 0 ? number.Length : 0)) // one long word, such as a link
+                        {
+                            while (fits > 1 && WidthOf(rest.Substring(0, fits), font) > width - x) fits--;
+                            break;
+                        }
+                        fits = space;
+                    }
+                    Line line = new Line();
+                    line.Text = rest.Substring(0, fits);
+                    line.X = x;
+                    line.Y = y;
+                    lines.Add(line);
+                    height = y + letters;
+                    y += step;
+                    x = indent;
+                    rest = rest.Substring(fits).TrimStart(' ');
+                }
+            }
+            return lines;
+        }
+
+        public static int HeightOf(string text, Font font, int width)
+        {
+            int height;
+            Wrap(text, font, width, out height);
+            return height;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            int height;
+            List<Line> lines = Wrap(this.Text, this.Font, this.Width, out height);
+            bool middle = this.TextAlign == ContentAlignment.MiddleLeft || this.TextAlign == ContentAlignment.MiddleRight;
+            int top = middle ? (this.Height - height) / 2 : 0;
+            foreach (Line line in lines)
+            {
+                int x = this.TextAlign == ContentAlignment.MiddleRight ? this.Width - WidthOf(line.Text, this.Font) : line.X;
+                TextRenderer.DrawText(e.Graphics, line.Text, this.Font, new Point(x, top + line.Y), this.ForeColor, Plain);
+            }
+        }
+    }
+
     // --- Frame for dialogs in the look of the app ---
     // Borderless and rounded, with title and close button; can be dragged anywhere on the background or on texts.
     // Escape and the close button cancel. All positions and sizes are given at normal size and scaled with the overlay.
@@ -3473,7 +3675,7 @@ namespace SpotifyOverlay
 
         public Label AddText(string text, int x, int y, int width, int height, Color color)
         {
-            Label l = new Label();
+            Label l = new DialogText();
             l.Text = text;
             l.UseMnemonic = false;
             l.BackColor = Color.Transparent;
@@ -3525,21 +3727,76 @@ namespace SpotifyOverlay
                 DialogButton b = c as DialogButton;
                 if (b != null) Tint(b);
             }
-            if (rounded) WindowLook.Round(this.Handle, GdiHelpers.Mix(Theme.Main, accent, 0.30f));
+            if (rounded) WindowLook.Round(this.Handle, BorderColor);
             Invalidate(true);
         }
 
-        // For dialogs whose height depends on their text; before they are shown
+        // For dialogs whose height depends on their text. Once they are shown they glide to it.
         public void SetHeight(int height)
         {
-            this.ClientSize = new Size(this.ClientSize.Width, GdiHelpers.S(height));
+            heightTo = GdiHelpers.S(height);
+            if (!this.Visible || !WindowLook.Animated) { this.ClientSize = new Size(this.ClientSize.Width, heightTo); return; }
+            heightFrom = this.ClientSize.Height;
+            if (heightFrom == heightTo) return;
+            if (sizing == null)
+            {
+                sizing = new Timer();
+                sizing.Interval = 10;
+                sizing.Tick += delegate { StepHeight(); };
+            }
+            heightAt = 0f;
+            sizingTick = Stopwatch.GetTimestamp();
+            sizing.Start();
         }
+
+        private const float HeightMs = 200f;
+        private Timer sizing = null;
+        private int heightFrom, heightTo;
+        private float heightAt = 1f; // 0..1
+        private long sizingTick;
+
+        private void StepHeight()
+        {
+            long now = Stopwatch.GetTimestamp();
+            heightAt = Math.Min(1f, heightAt + Math.Min(34f, (now - sizingTick) * 1000f / Stopwatch.Frequency) / HeightMs);
+            sizingTick = now;
+            float left = 1f - heightAt;
+            this.ClientSize = new Size(this.ClientSize.Width, (int)Math.Round(heightTo + (heightFrom - heightTo) * left * left * left));
+            this.Update();
+            if (heightAt >= 1f) sizing.Stop();
+        }
+
+        // Before other content is put into the open dialog: the old one fades out above it
+        public void Turn()
+        {
+            if (this.Visible) FadingCopy.Leave(this.Handle, BorderColor, this.Opacity, 170f);
+        }
+
+        private Color BorderColor { get { return GdiHelpers.Mix(Theme.Main, accent, 0.30f); } }
+
+        // The buttons at the end of a dialog: always on the right, the main one first. Without the second one: null.
+        public DialogButton[] AddFooter(int y, string main, DialogResult mainResult, string second, DialogResult secondResult)
+        {
+            int right = (int)Math.Round(this.ClientSize.Width / GdiHelpers.UiScale) - Edge;
+            DialogButton b = null;
+            if (second != null)
+            {
+                b = AddButton(second, right - ButtonWidth(second), y, ButtonWidth(second), ButtonHeight, false, secondResult);
+                right -= ButtonWidth(second) + 8;
+            }
+            DialogButton a = AddButton(main, right - ButtonWidth(main), y, ButtonWidth(main), ButtonHeight, true, mainResult);
+            a.TabIndex = Math.Max(0, a.TabIndex - 1);
+            if (b != null) b.TabIndex = a.TabIndex + 1;
+            SetHeight(y + ButtonHeight + FooterSpace);
+            return new DialogButton[] { a, b };
+        }
+
+        public const int ButtonHeight = 34, FooterSpace = 22, FooterGap = 20; // below the buttons and above them
 
         // Height of a wrapped text at normal size
         public int TextHeight(string text, int width)
         {
-            Size s = TextRenderer.MeasureText(text, FontText, new Size(GdiHelpers.S(width) - 2, 0), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
-            return (int)Math.Ceiling(s.Height / GdiHelpers.UiScale) + 2;
+            return (int)Math.Ceiling(DialogText.HeightOf(text, FontText, GdiHelpers.S(width)) / GdiHelpers.UiScale) + 1;
         }
 
         public int ButtonWidth(string text)
@@ -3553,17 +3810,9 @@ namespace SpotifyOverlay
             const int width = 420, wide = width - 2 * Edge;
             using (ThemedDialog d = new ThemedDialog(title, accentColor, width, 200))
             {
-                int height = d.TextHeight(text, wide), y = ContentTop + height + 18;
+                int height = d.TextHeight(text, wide);
                 d.AddText(text, Edge, ContentTop, wide, height, Theme.TextMutedHover);
-                int x = width - Edge;
-                if (no != null)
-                {
-                    x -= d.ButtonWidth(no);
-                    d.AddButton(no, x, y, d.ButtonWidth(no), 34, false, DialogResult.Cancel);
-                    x -= 8;
-                }
-                d.ActiveControl = d.AddButton(yes, x - d.ButtonWidth(yes), y, d.ButtonWidth(yes), 34, true, DialogResult.OK);
-                d.SetHeight(y + 34 + 20);
+                d.ActiveControl = d.AddFooter(ContentTop + height + FooterGap, yes, DialogResult.OK, no, DialogResult.Cancel)[0];
                 return d.ShowDialog(owner) == DialogResult.OK;
             }
         }
@@ -3603,32 +3852,53 @@ namespace SpotifyOverlay
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            rounded = WindowLook.Round(this.Handle, GdiHelpers.Mix(Theme.Main, accent, 0.30f));
+            rounded = WindowLook.Round(this.Handle, BorderColor);
             if (!rounded) WindowLook.CutCorners(this, 12f * GdiHelpers.UiScale);
         }
 
-        // Comes in softly, unless animations are switched off in Windows
-        [DllImport("user32.dll")] private static extern bool SystemParametersInfo(int action, int param, ref bool value, int flags);
-        private const float AppearMs = 130f;
+        protected override void OnSizeChanged(EventArgs e)
+        {
+            base.OnSizeChanged(e);
+            if (rounded || !this.IsHandleCreated) return;
+            WindowLook.CutCorners(this, 12f * GdiHelpers.UiScale);
+            Invalidate();
+        }
+
+        // Comes in softly and rises a little on the way, unless animations are switched off in Windows
+        private const float AppearMs = 180f;
 
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
-            bool animate = true;
-            SystemParametersInfo(0x1042, 0, ref animate, 0);
-            if (!animate) return;
+            if (!WindowLook.Animated) return;
             this.Opacity = 0;
-            Stopwatch since = null;
+            int rise = this.StartPosition == FormStartPosition.Manual ? 0 : GdiHelpers.S(10); // opened again at its place: only fades
+            Point at = new Point(this.Left, this.Top + rise), rest = this.Location;
+            this.Location = at;
+            float t = 0f;
+            long last = 0;
             Timer appear = new Timer();
             appear.Interval = 10;
             appear.Tick += delegate
             {
-                if (since == null) since = Stopwatch.StartNew(); // from the first picture on
-                float left = 1f - Math.Min(1f, since.ElapsedMilliseconds / AppearMs);
-                if (!this.IsDisposed) this.Opacity = 1f - left * left;
-                if (left <= 0f || this.IsDisposed) appear.Dispose();
+                if (this.IsDisposed) { appear.Dispose(); return; }
+                long now = Stopwatch.GetTimestamp();
+                if (last != 0) t = Math.Min(1f, t + Math.Min(34f, (now - last) * 1000f / Stopwatch.Frequency) / AppearMs); // from the first picture on
+                last = now;
+                float left = 1f - t;
+                left = left * left * left;
+                if (this.Location != at) rise = 0; // somebody already moves it
+                if (rise != 0) this.Location = at = new Point(rest.X, rest.Y + (int)Math.Round(rise * left));
+                this.Opacity = 1f - left;
+                if (t >= 1f) appear.Dispose();
             };
             appear.Start();
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            base.OnFormClosing(e);
+            if (!e.Cancel && this.Visible && (e.CloseReason == CloseReason.None || e.CloseReason == CloseReason.UserClosing)) FadingCopy.Leave(this.Handle, BorderColor, this.Opacity, 150f);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -3643,7 +3913,7 @@ namespace SpotifyOverlay
             {
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
                 using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), 12f * GdiHelpers.UiScale))
-                using (Pen p = new Pen(GdiHelpers.Mix(Theme.Main, accent, 0.30f), 1f)) e.Graphics.DrawPath(p, path);
+                using (Pen p = new Pen(BorderColor, 1f)) e.Graphics.DrawPath(p, path);
             }
             base.OnPaint(e);
         }
@@ -3652,6 +3922,7 @@ namespace SpotifyOverlay
         {
             base.Dispose(disposing);
             if (!disposing) return;
+            if (sizing != null) sizing.Dispose();
             FontTitle.Dispose();
             FontText.Dispose();
             FontBold.Dispose();
@@ -3663,6 +3934,52 @@ namespace SpotifyOverlay
     {
         public Color FocusColor = Theme.Green;
         private bool hovering = false;
+        private float over = 0f, focus = 0f; // 0..1: under the mouse, waits for keys
+        private Timer moving = null;         // only while the colors change
+        private long movingTick;
+
+        private void StartMove()
+        {
+            if (!this.IsHandleCreated || !WindowLook.Animated)
+            {
+                over = hovering ? 1f : 0f;
+                focus = Focused ? 1f : 0f;
+                Invalidate();
+                return;
+            }
+            if (moving == null)
+            {
+                moving = new Timer();
+                moving.Interval = 10;
+                moving.Tick += delegate { Step(); };
+            }
+            if (moving.Enabled) return;
+            movingTick = Stopwatch.GetTimestamp();
+            moving.Start();
+        }
+
+        private void Step()
+        {
+            long now = Stopwatch.GetTimestamp();
+            float part = 1f - (float)Math.Exp(-Math.Min(34f, (now - movingTick) * 1000f / Stopwatch.Frequency) / 45f);
+            movingTick = now;
+            float overTo = hovering ? 1f : 0f, focusTo = Focused ? 1f : 0f;
+            over += (overTo - over) * part;
+            focus += (focusTo - focus) * part;
+            if (Math.Abs(overTo - over) < 0.02f && Math.Abs(focusTo - focus) < 0.02f)
+            {
+                over = overTo;
+                focus = focusTo;
+                moving.Stop();
+            }
+            Invalidate();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && moving != null) moving.Dispose();
+            base.Dispose(disposing);
+        }
 
         public HotkeyBox()
         {
@@ -3687,10 +4004,10 @@ namespace SpotifyOverlay
         }
 
         protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
-        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
-        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
-        protected override void OnMouseEnter(EventArgs e) { hovering = true; Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { hovering = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); StartMove(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); StartMove(); base.OnLostFocus(e); }
+        protected override void OnMouseEnter(EventArgs e) { hovering = true; StartMove(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hovering = false; StartMove(); base.OnMouseLeave(e); }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -3698,8 +4015,8 @@ namespace SpotifyOverlay
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(1f, 1f, Width - 2f, Height - 2f), 9f * GdiHelpers.UiScale))
-            using (SolidBrush b = new SolidBrush(Focused ? GdiHelpers.Mix(Theme.Input, FocusColor, 0.10f) : hovering ? Theme.ButtonHover : Theme.Input))
-            using (Pen p = new Pen(Focused ? FocusColor : Theme.BorderInput, Focused ? 1.6f : 1f))
+            using (SolidBrush b = new SolidBrush(GdiHelpers.Mix(GdiHelpers.Mix(Theme.Input, Theme.ButtonHover, over), GdiHelpers.Mix(Theme.Input, FocusColor, 0.10f), focus)))
+            using (Pen p = new Pen(GdiHelpers.Mix(Theme.BorderInput, FocusColor, focus), 1f + 0.6f * focus))
             {
                 g.FillPath(b, path);
                 g.DrawPath(p, path);
@@ -11283,11 +11600,11 @@ namespace SpotifyOverlay
             UnregisterHotkeys(); // otherwise the current shortcuts would fire instead of reaching the boxes
             try
             {
-                const int width = 430, row = 40, firstRow = 88, buttonHeight = 32;
+                const int width = 430, row = 40, firstRow = 84;
                 int rowsEnd = firstRow + HotkeyNames.Length * row;
-                using (ThemedDialog dlg = new ThemedDialog(Lang.T("Tastenkürzel", "Keyboard shortcuts"), currentAccent, width, rowsEnd + 16 + buttonHeight + 20))
+                using (ThemedDialog dlg = new ThemedDialog(Lang.T("Tastenkürzel", "Keyboard shortcuts"), currentAccent, width, rowsEnd))
                 {
-                    const int boxWidth = 206;
+                    const int boxWidth = 236; // also for Ctrl, Alt and Shift with a long key
                     Label hint = dlg.AddText(Lang.T("Feld anklicken und Tasten drücken. Entf löscht das Kürzel.", "Click a field and press keys. Del clears the shortcut."), ThemedDialog.Edge, ThemedDialog.ContentTop, width - 2 * ThemedDialog.Edge, 20, textMuted);
 
                     HotkeyBox[] boxes = new HotkeyBox[HotkeyNames.Length];
@@ -11326,8 +11643,7 @@ namespace SpotifyOverlay
                         dlg.Place(t, width - ThemedDialog.Edge - boxWidth, y + 4, boxWidth, row - 8);
                     }
 
-                    dlg.AddButton(Lang.T("Speichern", "Save"), width - ThemedDialog.Edge - 204, rowsEnd + 16, 98, buttonHeight, true, DialogResult.OK);
-                    dlg.AddButton(Lang.T("Abbrechen", "Cancel"), width - ThemedDialog.Edge - 98, rowsEnd + 16, 98, buttonHeight, false, DialogResult.Cancel);
+                    dlg.AddFooter(rowsEnd + 16, Lang.T("Speichern", "Save"), DialogResult.OK, Lang.T("Abbrechen", "Cancel"), DialogResult.Cancel);
                     dlg.ActiveControl = hint;
 
                     if (dlg.ShowDialog() == DialogResult.OK)
@@ -11495,9 +11811,10 @@ namespace SpotifyOverlay
             {
                 Label now = d.AddText("", ThemedDialog.Edge, top, wide, 24, textPrimary);
                 now.Font = d.FontTitle;
-                Label info = d.AddText("", ThemedDialog.Edge, top + 32, wide, 110, textMuted);
-                DialogButton go = d.AddButton(Lang.T("Lossless einschalten", "Turn on Lossless"), ThemedDialog.Edge, 206, 200, 34, true, DialogResult.None);
-                DialogButton close = d.AddButton(Lang.T("Schliessen", "Close"), width - ThemedDialog.Edge - 120, 206, 120, 34, false, DialogResult.Cancel);
+                Label info = d.AddText("", ThemedDialog.Edge, top + 32, wide, 20, textMuted);
+                string turnOn = useSoloist ? Lang.T("Lossless einschalten", "Turn on Lossless") : SoloistReady ? Lang.T("Soloist einschalten", "Turn on Soloist") : Lang.T("Soloist einrichten", "Set up Soloist");
+                DialogButton[] footer = d.AddFooter(206, turnOn, DialogResult.None, Lang.T("Schliessen", "Close"), DialogResult.Cancel);
+                DialogButton go = footer[0], close = footer[1];
                 DateTime asked = DateTime.MinValue;
                 Action show = delegate
                 {
@@ -11530,11 +11847,16 @@ namespace SpotifyOverlay
                             : Lang.T("Lossless ist angefragt, dieser Song kommt aber nicht so an. Probiere einen anderen Song. Bleibt es dabei, bietet Spotify Lossless für dein Konto oder Land nicht an.", "Lossless has been requested, but this song does not arrive that way. Try another song. If it stays like this, Spotify does not offer Lossless for your account or country.");
                         offer = asked == DateTime.MinValue;
                     }
-                    if (now.Text != title) now.Text = title;
-                    if (info.Text != text) info.Text = text;
-                    if (go.Visible != offer) go.Visible = offer;
+                    if (now.Text == title && info.Text == text) return;
+                    d.Turn();
+                    now.Text = title;
+                    info.Text = text;
+                    int height = d.TextHeight(text, wide), end = top + 32 + height + ThemedDialog.FooterGap;
+                    info.Height = S(height);
+                    go.Top = close.Top = S(end);
+                    go.Visible = offer;
+                    d.SetHeight(end + ThemedDialog.ButtonHeight + ThemedDialog.FooterSpace);
                 };
-                if (!useSoloist) go.Glyph = go.AccessibleName = SoloistReady ? Lang.T("Soloist einschalten", "Turn on Soloist") : Lang.T("Soloist einrichten", "Set up Soloist");
                 go.Click += delegate
                 {
                     if (!useSoloist) { setUp = true; d.Finish(DialogResult.OK); return; }
@@ -11588,7 +11910,7 @@ namespace SpotifyOverlay
                 Label title = d.AddText("", ThemedDialog.Edge, top, wide, 22, textPrimary);
                 title.Font = d.FontBold;
                 Label info = d.AddText("", ThemedDialog.Edge, top + 26, wide, 142, textMuted);
-                DialogButton open = d.AddButton(Lang.T("Spotify-App öffnen", "Open Spotify app"), ThemedDialog.Edge, 230, half, 34, true, DialogResult.None);
+                DialogButton open = d.AddFooter(230, Lang.T("Spotify-App öffnen", "Open Spotify app"), DialogResult.None, null, DialogResult.None)[0];
                 DialogButton copy = d.AddButton(Lang.T("Link kopieren", "Copy link"), ThemedDialog.Edge, 230, half, 34, true, DialogResult.None);
                 DialogButton other = d.AddButton(Lang.T("Neuer Jam", "New jam"), ThemedDialog.Edge + half + 8, 230, half, 34, false, DialogResult.None);
                 DialogButton chat = d.AddButton("WhatsApp", ThemedDialog.Edge, 272, half, 34, false, DialogResult.None);
@@ -11597,12 +11919,18 @@ namespace SpotifyOverlay
                 Action show = delegate
                 {
                     bool have = jamLink != "";
+                    d.Turn();
                     title.Text = have ? Lang.T("Dein Jam-Link ist bereit", "Your jam link is ready") : Lang.T("Zusammen hören, jeder darf Songs hinzufügen", "Listen together, everyone can add songs");
                     info.Text = have
                         ? jamLink + "\n\n" + Lang.T("Schicke ihn deinen Freunden. Wer ihn öffnet, ist dabei. Von zu Hause aus mithören geht nur mit Spotify Premium.", "Send it to your friends. Whoever opens it joins. Listening from somewhere else needs Spotify Premium.")
                         : Lang.T("1. Öffne die Spotify-App. Nur sie kann einen Jam starten.\n\n2. Rechtsklick auf einen Song, dann \"Jam starten\".\n\n3. Dort auf \"Einladen\" und den Link kopieren. Er erscheint dann von selbst hier.", "1. Open the Spotify app. Only it can start a jam.\n\n2. Right-click a song, then \"Start a Jam\".\n\n3. Click \"Invite\" there and copy the link. It then appears here by itself.");
                     open.Visible = !have;
                     copy.Visible = other.Visible = chat.Visible = mail.Visible = have;
+                    int height = d.TextHeight(info.Text, wide), end = top + 26 + height + ThemedDialog.FooterGap;
+                    info.Height = S(height);
+                    open.Top = copy.Top = other.Top = S(end);
+                    chat.Top = mail.Top = S(end + ThemedDialog.ButtonHeight + 8);
+                    d.SetHeight(end + (have ? 2 * ThemedDialog.ButtonHeight + 8 : ThemedDialog.ButtonHeight) + ThemedDialog.FooterSpace);
                 };
                 Func<string> invite = delegate { return Uri.EscapeDataString(Lang.T("Komm in meinen Spotify-Jam: ", "Join my Spotify jam: ") + jamLink); };
                 open.Click += delegate { OpenPage("spotify:"); };
@@ -11660,8 +11988,7 @@ namespace SpotifyOverlay
                 box.SetBounds(S(12), (frame.Height - box.PreferredHeight) / 2, frame.Width - S(24), box.PreferredHeight);
                 frame.Controls.Add(box);
                 box.KeyDown += delegate(object s, KeyEventArgs e) { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; d.Finish(DialogResult.OK); } };
-                d.AddButton("OK", width - ThemedDialog.Edge - 204, 130, 98, 32, true, DialogResult.OK);
-                d.AddButton(Lang.T("Abbrechen", "Cancel"), width - ThemedDialog.Edge - 98, 130, 98, 32, false, DialogResult.Cancel);
+                d.AddFooter(80 + 34 + ThemedDialog.FooterGap, "OK", DialogResult.OK, Lang.T("Abbrechen", "Cancel"), DialogResult.Cancel);
                 d.ActiveControl = box;
                 box.SelectAll();
                 return d.ShowDialog(equalizerDialog) == DialogResult.OK ? box.Text : null;
@@ -12092,6 +12419,7 @@ namespace SpotifyOverlay
             menu.Items.Add("Lossless...", null, delegate { ShowQualityDialog(); });
             menu.Items.Add(Lang.T("Jam mit Freunden...", "Jam with friends..."), null, delegate { ShowJamDialog(); });
             menu.Items.Add(Lang.T("Tastenkürzel...", "Keyboard shortcuts..."), null, delegate { ShowHotkeyDialog(); });
+            menu.Items.Add("-"); // from here on: switches
             ToolStripMenuItem autostart = new ToolStripMenuItem(Lang.T("Beim Einschalten des PCs starten", "Start when the PC turns on"));
             autostart.Click += delegate { SetAutostart(!IsAutostartOn()); };
             menu.Items.Add(autostart);
@@ -12132,12 +12460,7 @@ namespace SpotifyOverlay
             menu.Items.Add(Lang.T("Player neu starten", "Restart player"), null, delegate { RestartByUser(); });
             menu.Items.Add(Lang.T("Fehlerprotokoll öffnen", "Open error log"), null, delegate { OpenDebugLog(); });
             menu.Items.Add("-");
-            EventHandler exit = delegate
-            {
-                allowExit = true;
-                trayIcon.Visible = false;
-                Application.Exit();
-            };
+            EventHandler exit = delegate { Quit(); };
             menu.Items.Add(Lang.T("Beenden", "Quit"), null, exit);
             menu.Opening += delegate
             {
@@ -12192,6 +12515,15 @@ namespace SpotifyOverlay
         private bool Ask(string title, string text, string yes, string no) { return ThemedDialog.Ask(null, title, text, currentAccent, yes, no); }
         private void Tell(string title, string text) { ThemedDialog.Ask(null, title, text, currentAccent, "OK", null); }
 
+        private void Quit()
+        {
+            allowExit = true;
+            if (trayIcon != null) trayIcon.Visible = false;
+            // Before the exit: it goes through the open windows and fails when one of them disappears meanwhile
+            if (equalizerDialog != null) equalizerDialog.Close();
+            Application.Exit();
+        }
+
         private ThemedDialog updateDialog = null;
 
         // Versions, what is new and the way of the download. zipUrl = "": this version is already the newest one.
@@ -12233,14 +12565,14 @@ namespace SpotifyOverlay
                         dlg.AddText(line, left + 16, y, wide - 16, height, Theme.TextMutedHover);
                         y += height + 6;
                     }
-                    y += 14;
+                    y += heading ? 14 : 4;
 
                     bool closed = false;
                     if (newer)
                     {
                         string yes = Lang.T("Jetzt installieren", "Install now"), no = Lang.T("Später", "Later");
-                        DialogButton later = dlg.AddButton(no, width - left - dlg.ButtonWidth(no), y, dlg.ButtonWidth(no), 34, false, DialogResult.Cancel);
-                        DialogButton install = dlg.AddButton(yes, width - left - dlg.ButtonWidth(no) - 8 - dlg.ButtonWidth(yes), y, dlg.ButtonWidth(yes), 34, true, DialogResult.None);
+                        DialogButton[] footer = dlg.AddFooter(y, yes, DialogResult.None, no, DialogResult.Cancel);
+                        DialogButton install = footer[0], later = footer[1];
                         dlg.ActiveControl = install;
                         Label state = dlg.AddText("", left, y, wide, 18, textMuted);
                         int percent = 0;
@@ -12258,6 +12590,7 @@ namespace SpotifyOverlay
                         install.Click += delegate
                         {
                             if (state.Visible) return;
+                            dlg.Turn();
                             state.Text = Lang.T("Update wird geladen...", "Downloading the update...");
                             state.Visible = bar.Visible = true;
                             install.Visible = later.Visible = false;
@@ -12275,8 +12608,7 @@ namespace SpotifyOverlay
                             }, delegate { if (!closed) dlg.Finish(DialogResult.Cancel); });
                         };
                     }
-                    else dlg.ActiveControl = dlg.AddButton("OK", width - left - 100, y, 100, 34, true, DialogResult.OK);
-                    dlg.SetHeight(y + 34 + 20);
+                    else dlg.ActiveControl = dlg.AddFooter(y, "OK", DialogResult.OK, null, DialogResult.None)[0];
                     dlg.FormClosed += delegate { closed = true; updateDialog = null; };
                     updateDialog = dlg;
                     dlg.Show(); // the overlay stays usable meanwhile
@@ -12503,9 +12835,7 @@ namespace SpotifyOverlay
                             return;
                         }
 
-                        allowExit = true;
-                        if (trayIcon != null) trayIcon.Visible = false;
-                        Application.Exit();
+                        Quit();
                     });
                 }
                 catch (OperationCanceledException)
@@ -13639,38 +13969,51 @@ namespace SpotifyOverlay
             using (ThemedDialog dlg = new ThemedDialog(Lang.T("Hilfe, wenn kein Ton kommt", "Help if there is no sound"), currentAccent, Width, 372))
             {
                 List<Control> page = new List<Control>();
+                int y = 0; // where the next text or row of buttons begins
                 Action clear = delegate
                 {
+                    dlg.Turn();
                     foreach (Control c in page) c.Dispose(); // also takes it out of the dialog
                     page.Clear();
+                    y = ThemedDialog.ContentTop;
                 };
-                Action<string, int, int, bool> text = delegate(string s, int y, int h, bool strong)
+                Action<string, bool> text = delegate(string s, bool strong)
                 {
+                    int h = strong ? 20 : dlg.TextHeight(s, Wide);
                     Label l = dlg.AddText(s, ThemedDialog.Edge, y, Wide, h, strong ? textPrimary : textMuted);
                     if (strong) l.Font = dlg.FontBold;
                     page.Add(l);
+                    y += h + (strong ? 4 : 14);
                 };
-                Action<string, int, int, int, bool, Action> button = delegate(string s, int x, int y, int w, bool primary, Action click)
+                // All buttons of a row stand at the same height; done goes on below them
+                Action<string, int, int, bool, Action> button = delegate(string s, int x, int w, bool primary, Action click)
                 {
-                    DialogButton b = dlg.AddButton(s, x, y, w, 34, primary, DialogResult.None);
+                    DialogButton b = dlg.AddButton(s, x, y, w, ThemedDialog.ButtonHeight, primary, DialogResult.None);
+                    if (primary) dlg.ActiveControl = b;
                     // After the click event is over: the click may remove this very button
                     b.Click += delegate { dlg.BeginInvoke((MethodInvoker)delegate { if (!closed) click(); }); };
                     page.Add(b);
                 };
-                const int Left = ThemedDialog.Edge, Top = ThemedDialog.ContentTop;
+                // The buttons of a page, on the right as in all dialogs; the page ends below them
+                Action<string, Action, string, Action> footer = delegate(string main, Action mainClick, string second, Action secondClick)
+                {
+                    y += 6;
+                    int right = Width - ThemedDialog.Edge - (second != null ? dlg.ButtonWidth(second) + 8 : 0);
+                    button(main, right - dlg.ButtonWidth(main), dlg.ButtonWidth(main), true, mainClick);
+                    if (second != null) button(second, right + 8, dlg.ButtonWidth(second), false, secondClick);
+                    dlg.SetHeight(y + ThemedDialog.ButtonHeight + ThemedDialog.FooterSpace);
+                };
+                const int Left = ThemedDialog.Edge;
                 Action start = null, askKey = null, pair = null, active = null;
 
                 // Shows a waiting page, runs the step in the background and goes on with what it returns
                 Action<string, string, Action, Func<Action>> run = delegate(string title, string info, Action cancel, Func<Action> step)
                 {
                     clear();
-                    text(title, Top + 8, 22, true);
-                    text(info, Top + 36, 130, false);
-                    if (cancel != null)
-                    {
-                        button(Lang.T("Spotify-App öffnen", "Open Spotify app"), Left, 316, 190, true, delegate { OpenPage("spotify:"); });
-                        button(Lang.T("Abbrechen", "Cancel"), Width - Left - 120, 316, 120, false, cancel);
-                    }
+                    text(title, true);
+                    text(info, false);
+                    // Without buttons it lasts only a moment: then the size stays
+                    if (cancel != null) footer(Lang.T("Spotify-App öffnen", "Open Spotify app"), delegate { OpenPage("spotify:"); }, Lang.T("Abbrechen", "Cancel"), cancel);
                     Task.Run(delegate
                     {
                         Action next;
@@ -13685,9 +14028,9 @@ namespace SpotifyOverlay
                             if (closed) return;
                             if (next != null) { next(); return; }
                             clear();
-                            text(Lang.T("Das hat nicht geklappt", "That did not work"), Top + 8, 22, true);
-                            text(Lang.T("Bitte prüfe die Internetverbindung und versuche es nochmals. Der Grund steht im Fehlerprotokoll.", "Please check the internet connection and try again. The error log names the reason."), Top + 36, 60, false);
-                            button(Lang.T("Zurück", "Back"), Left, 316, 190, true, start);
+                            text(Lang.T("Das hat nicht geklappt", "That did not work"), true);
+                            text(Lang.T("Bitte prüfe die Internetverbindung und versuche es nochmals. Der Grund steht im Fehlerprotokoll.", "Please check the internet connection and try again. The error log names the reason."), false);
+                            footer(Lang.T("Zurück", "Back"), start, null, null);
                         });
                     });
                 };
@@ -13704,14 +14047,15 @@ namespace SpotifyOverlay
                 {
                     if (useSoloist && !stopped) { active(); return; }
                     clear();
-                    text(Lang.T("Spotify sperrt bei manchen Konten den eingebauten Player. Dann werden Songs ohne Ton übersprungen. So hörst du trotzdem Musik:", "Spotify blocks the built-in player for some accounts. Songs are then skipped without sound. This is how you hear music anyway:"), Top, 54, false);
-                    text(Lang.T("Am einfachsten: die normale Spotify-App", "The easiest way: the normal Spotify app"), Top + 60, 20, true);
-                    text(Lang.T("Sie spielt im Hintergrund, Spotify Lite steuert sie. Sobald sie offen ist, schaltet Spotify Lite von selbst auf sie um.", "It plays in the background, Spotify Lite controls it. As soon as it is open, Spotify Lite switches to it by itself."), Top + 81, 38, false);
-                    button(Lang.T("Spotify-App öffnen", "Open Spotify app"), Left, Top + 124, 190, true, delegate { OpenPage("spotify:"); SwitchToSpotifyApp(); });
-                    text(Lang.T("Sparsamer: Soloist, der kleine Player von Spotify", "Lighter: Soloist, the small player by Spotify"), Top + 176, 20, true);
-                    text(SoloistReady ? Lang.T("Ist auf diesem PC schon eingerichtet.", "Already set up on this PC.") : Lang.T("Braucht einmal etwa fünf Minuten und einen kostenlosen Schlüssel von Spotify. Er wird direkt bei Spotify geladen (10 MB).", "Takes about five minutes once and a free key from Spotify. It is downloaded directly from Spotify (10 MB)."), Top + 197, 38, false);
-                    if (SoloistReady) button(Lang.T("Einschalten", "Turn on"), Left, 316, 190, false, delegate { stopped = false; engineBusy = false; dlg.DialogResult = DialogResult.OK; UseSoloist(true); });
-                    else button(Lang.T("Soloist einrichten", "Set up Soloist"), Left, 316, 190, false, delegate
+                    text(Lang.T("Spotify sperrt bei manchen Konten den eingebauten Player. Dann werden Songs ohne Ton übersprungen. So hörst du trotzdem Musik:", "Spotify blocks the built-in player for some accounts. Songs are then skipped without sound. This is how you hear music anyway:"), false);
+                    text(Lang.T("Am einfachsten: die normale Spotify-App", "The easiest way: the normal Spotify app"), true);
+                    text(Lang.T("Sie spielt im Hintergrund, Spotify Lite steuert sie. Sobald sie offen ist, schaltet Spotify Lite von selbst auf sie um.", "It plays in the background, Spotify Lite controls it. As soon as it is open, Spotify Lite switches to it by itself."), false);
+                    button(Lang.T("Spotify-App öffnen", "Open Spotify app"), Left, (Wide - 8) / 2, true, delegate { OpenPage("spotify:"); SwitchToSpotifyApp(); });
+                    y += ThemedDialog.ButtonHeight + 24;
+                    text(Lang.T("Sparsamer: Soloist, der kleine Player von Spotify", "Lighter: Soloist, the small player by Spotify"), true);
+                    text(SoloistReady ? Lang.T("Ist auf diesem PC schon eingerichtet.", "Already set up on this PC.") : Lang.T("Braucht einmal etwa fünf Minuten und einen kostenlosen Schlüssel von Spotify. Er wird direkt bei Spotify geladen (10 MB).", "Takes about five minutes once and a free key from Spotify. It is downloaded directly from Spotify (10 MB)."), false);
+                    if (SoloistReady) button(Lang.T("Einschalten", "Turn on"), Left, (Wide - 8) / 2, false, delegate { stopped = false; engineBusy = false; dlg.DialogResult = DialogResult.OK; UseSoloist(true); });
+                    else button(Lang.T("Soloist einrichten", "Set up Soloist"), Left, (Wide - 8) / 2, false, delegate
                     {
                         if (File.Exists(SoloistMark("key")) && File.Exists(SoloistExe))
                         {
@@ -13727,17 +14071,21 @@ namespace SpotifyOverlay
                             return File.Exists(SoloistExe) ? askKey : null;
                         });
                     });
-                    button(Lang.T("Nutzungsbedingungen", "Terms of use"), Width - Left - 170, 316, 170, false, delegate { OpenPage(SoloistTermsPage); });
+                    button(Lang.T("Nutzungsbedingungen", "Terms of use"), Left + (Wide + 8) / 2, (Wide - 8) / 2, false, delegate { OpenPage(SoloistTermsPage); });
+                    dlg.SetHeight(y + ThemedDialog.ButtonHeight + ThemedDialog.FooterSpace);
                 };
 
                 askKey = delegate
                 {
                     clear();
-                    text(Lang.T("Schritt 1 von 2: dein Schlüssel", "Step 1 of 2: your key"), Top + 8, 22, true);
-                    text(Lang.T("1. Öffne die Seite und melde dich mit deinem Spotify-Konto an.\n\n2. Erstelle dort einen Schlüssel und kopiere ihn.\n\n3. Klicke hier auf \"Kopierten Schlüssel übernehmen\".\n\nEr bleibt nur auf diesem PC. Gib ihn niemandem weiter.", "1. Open the page and sign in with your Spotify account.\n\n2. Create a key there and copy it.\n\n3. Click \"Use the copied key\" here.\n\nIt stays on this PC only. Do not give it to anyone."), Top + 36, 160, false);
-                    button(Lang.T("Seite öffnen", "Open page"), Left, 272, 190, true, delegate { OpenPage(SoloistKeyPage); });
-                    button(Lang.T("Zurück", "Back"), Width - Left - 120, 272, 120, false, start);
-                    button(Lang.T("Kopierten Schlüssel übernehmen", "Use the copied key"), Left, 316, Wide, false, delegate
+                    text(Lang.T("Schritt 1 von 2: dein Schlüssel", "Step 1 of 2: your key"), true);
+                    text(Lang.T("1. Öffne die Seite und melde dich mit deinem Spotify-Konto an.\n\n2. Erstelle dort einen Schlüssel und kopiere ihn.\n\n3. Klicke hier auf \"Kopierten Schlüssel übernehmen\".\n\nEr bleibt nur auf diesem PC. Gib ihn niemandem weiter.", "1. Open the page and sign in with your Spotify account.\n\n2. Create a key there and copy it.\n\n3. Click \"Use the copied key\" here.\n\nIt stays on this PC only. Do not give it to anyone."), false);
+                    y += 6;
+                    button(Lang.T("Seite öffnen", "Open page"), Left, (Wide - 8) / 2, true, delegate { OpenPage(SoloistKeyPage); });
+                    button(Lang.T("Zurück", "Back"), Left + (Wide + 8) / 2, (Wide - 8) / 2, false, start);
+                    y += ThemedDialog.ButtonHeight + 8;
+                    dlg.SetHeight(y + ThemedDialog.ButtonHeight + ThemedDialog.FooterSpace);
+                    button(Lang.T("Kopierten Schlüssel übernehmen", "Use the copied key"), Left, Wide, false, delegate
                     {
                         string typed = "";
                         try { typed = Clipboard.GetText().Trim(); } catch { }
@@ -13761,10 +14109,9 @@ namespace SpotifyOverlay
                 Action<string> retry = delegate(string why)
                 {
                     clear();
-                    text(Lang.T("Noch nicht gekoppelt", "Not paired yet"), Top + 8, 22, true);
-                    text(why, Top + 36, 130, false);
-                    button(Lang.T("Nochmals versuchen", "Try again"), Left, 316, 190, true, pair);
-                    button(Lang.T("Anderer Schlüssel", "Another key"), Width - Left - 170, 316, 170, false, askKey);
+                    text(Lang.T("Noch nicht gekoppelt", "Not paired yet"), true);
+                    text(why, false);
+                    footer(Lang.T("Nochmals versuchen", "Try again"), pair, Lang.T("Anderer Schlüssel", "Another key"), askKey);
                 };
 
                 pair = delegate
@@ -13820,10 +14167,9 @@ namespace SpotifyOverlay
                 active = delegate
                 {
                     clear();
-                    text(Lang.T("Fertig, Soloist ist eingeschaltet", "Done, Soloist is turned on"), Top + 8, 22, true);
-                    text(Lang.T("Spotify Lite spielt jetzt über den kleinen Player von Spotify. Du musst nichts weiter tun, auch nicht nach einem Neustart.", "Spotify Lite now plays through the small player by Spotify. There is nothing else to do, not even after a restart."), Top + 36, 60, false);
-                    button(Lang.T("Schliessen", "Close"), Left, 316, 150, true, delegate { dlg.DialogResult = DialogResult.OK; });
-                    button(Lang.T("Zurück zum normalen Player", "Back to the normal player"), Width - Left - 210, 316, 210, false, delegate { dlg.DialogResult = DialogResult.OK; UseSoloist(false); });
+                    text(Lang.T("Fertig, Soloist ist eingeschaltet", "Done, Soloist is turned on"), true);
+                    text(Lang.T("Spotify Lite spielt jetzt über den kleinen Player von Spotify. Du musst nichts weiter tun, auch nicht nach einem Neustart.", "Spotify Lite now plays through the small player by Spotify. There is nothing else to do, not even after a restart."), false);
+                    footer(Lang.T("Schliessen", "Close"), delegate { dlg.DialogResult = DialogResult.OK; }, Lang.T("Zurück zum normalen Player", "Back to the normal player"), delegate { dlg.DialogResult = DialogResult.OK; UseSoloist(false); });
                 };
 
                 start();
