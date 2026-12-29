@@ -1,7 +1,7 @@
 {
-  "version": "1.12.0",
-  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/604b61a2b3f6a8131ed2de5850d7a26bb0d0f918/release/Spotify_Lite.zip",
-  "sha256": "fb5bb2bfdb767eab583db022fb9cfa80b2305116ea7c947b501d26fd30ba6db1",
-  "notes": "• Listen, Fenster und Menüs bewegen sich weicher. Entfernte Songs blenden aus und die anderen rücken nach\n• Grosse Playlists laden deutlich schneller und brauchen viel weniger Daten\n• Equalizer: flüssigere Kurve und viel weniger Knacken beim Verstellen. Codes werden auch mitten in einer Nachricht erkannt\n• Behoben: Beenden brach mit einer Fehlermeldung ab, wenn der Equalizer offen war\n• Aufgeräumte Fenster und viele kleine Verbesserungen",
-  "notes_en": "• Lists, windows and menus move more softly. Removed songs fade out and the others close the gap\n• Large playlists load much faster and need far less data\n• Equalizer: smoother curve and far less crackling while adjusting. Codes are also found in the middle of a message\n• Fixed: Quit stopped with an error message while the equalizer was open\n• Tidier windows and many small improvements"
+  "version": "1.12.1",
+  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/2430309be071937de631fc2483edc62c49ca2dea/release/Spotify_Lite.zip",
+  "sha256": "3be7a235fc2d934c7907377a716b6f0623932484fec9ef9e57ecc979965921c0",
+  "notes": "• Behoben: Mit eingeschaltetem Equalizer war die Musik viel zu leise",
+  "notes_en": "• Fixed: the music was far too quiet while the equalizer was on"
 }
