@@ -3747,58 +3747,133 @@ namespace SpotifyOverlay
         public bool Dimmed = false; // the equalizer is off
         public event EventHandler Changed;
         private int hot = -1, held = -1, chosen = 5;
+        private float pull = 0f;       // where the mouse holds the point, in dB; the value itself goes in steps
+        private int grip = 0;          // distance of the mouse from the middle of the point
+        private int turned = 0;        // of the wheel, not yet a full step (touchpads send small parts)
+        private Point lastMouse = new Point(-1, -1);
         private readonly float[] shown = new float[EqProfile.Bands];  // on the way to Gains
+        private readonly float[] marked = new float[EqProfile.Bands]; // 0..1: under the mouse or chosen with the keys
+        private readonly float[] lane = new float[EqProfile.Bands];   // 0..1: only under the mouse
         private readonly float[] levels = new float[EqProfile.Bands]; // the music, 0..1, sinking slowly
         private readonly float[] heard = new float[EqProfile.Bands];
-        private readonly Timer motion = new Timer();
+        private float lit = 1f; // 0 = drawn as switched off
         private bool first = true;
         private static readonly string[] Names = new string[] { "31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k" };
+
+        // Runs only while something moves or music plays
+        private readonly Timer motion = new Timer();
+        private long lastStep = 0;
+
+        // Only the bars move all the time. What lies below them (frame, lanes, texts) and above them (curve, points) is kept as a picture.
+        private Bitmap below = null, above = null;
+        private bool belowOld = true, aboveOld = true;
+        private Color drawnAccent = Color.Empty;
 
         public EqCurve()
         {
             this.SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer
-                | ControlStyles.SupportsTransparentBackColor | ControlStyles.Selectable | ControlStyles.ResizeRedraw, true);
-            this.BackColor = Color.Transparent;
+                | ControlStyles.Selectable | ControlStyles.ResizeRedraw, true);
+            this.BackColor = Theme.Main;
             this.Cursor = Cursors.Hand;
             this.AccessibleRole = AccessibleRole.Slider;
             Tell();
-            motion.Interval = 33;
-            motion.Tick += delegate { Glide(); };
+            motion.Interval = 10;
+            motion.Tick += delegate { Step(); };
         }
 
-        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Equalizer.Listening = true; motion.Start(); }
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Equalizer.SoundCame = SoundCame;
+            Equalizer.Listening = true;
+            Wake();
+        }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { Equalizer.Listening = false; motion.Dispose(); }
+            if (disposing)
+            {
+                Equalizer.Listening = false;
+                Equalizer.SoundCame = null;
+                motion.Dispose();
+                DropPictures();
+            }
             base.Dispose(disposing);
+        }
+
+        // From the thread of the sound: there is music again
+        private void SoundCame()
+        {
+            try { BeginInvoke(new MethodInvoker(Wake)); }
+            catch (InvalidOperationException) { } // the window is just closing
         }
 
         public void SetGains(float[] gains)
         {
             Array.Copy(gains, Gains, Gains.Length);
-            if (motion.Interval != 15) motion.Interval = 15;
-            if (first) Array.Copy(Gains, shown, shown.Length);
+            if (first)
+            {
+                Array.Copy(Gains, shown, shown.Length);
+                lit = Dimmed ? 0f : 1f;
+            }
             first = false;
             Tell();
-            Invalidate();
+            Changes();
         }
 
-        // Curve and bars glide; nothing is drawn while nothing moves
-        private void Glide()
+        // A value, the marked point or the state is another one
+        private void Changes()
         {
-            bool moved = false, curve = false;
-            Equalizer.Levels(heard);
+            belowOld = true;
+            Invalidate();
+            Wake();
+        }
+
+        private void Wake()
+        {
+            if (motion.Enabled || this.IsDisposed || !this.IsHandleCreated) return;
+            lastStep = 0;
+            motion.Start();
+        }
+
+        private static bool Glide(ref float value, float goal, float dt, float time, float near)
+        {
+            if (value == goal) return false;
+            value += (goal - value) * (1f - (float)Math.Exp(-dt / time));
+            if (Math.Abs(goal - value) < near) value = goal;
+            return true;
+        }
+
+        private int Marked { get { return held >= 0 ? held : hot >= 0 ? hot : Focused ? chosen : -1; } }
+
+        private void Step()
+        {
+            long now = Stopwatch.GetTimestamp();
+            float dt = lastStep == 0 ? 10f : Math.Min(34f, (now - lastStep) * 1000f / Stopwatch.Frequency);
+            lastStep = now;
+
+            bool music = Equalizer.Levels(heard), bars = false;
+            int strong = Marked;
+            if (Glide(ref lit, Dimmed ? 0f : 1f, dt, 60f, 0.01f)) belowOld = aboveOld = true;
             for (int i = 0; i < EqProfile.Bands; i++)
             {
-                float next = Math.Abs(Gains[i] - shown[i]) < 0.05f ? Gains[i] : shown[i] + (Gains[i] - shown[i]) * (motion.Interval < 20 ? 0.2f : 0.36f);
-                if (next != shown[i]) { shown[i] = next; moved = curve = true; }
-                float level = heard[i] > levels[i] ? levels[i] + (heard[i] - levels[i]) * 0.6f : Math.Max(heard[i], levels[i] - 0.035f);
-                if (Math.Abs(level - levels[i]) > 0.002f) { levels[i] = level; moved = true; }
+                if (Glide(ref shown[i], i == held ? pull : Gains[i], dt, i == held ? 14f : 75f, 0.03f)) aboveOld = true;
+                if (Glide(ref marked[i], i == strong ? 1f : 0f, dt, 45f, 0.02f)) aboveOld = true;
+                if (Glide(ref lane[i], i == hot ? 1f : 0f, dt, 45f, 0.02f)) bars = true;
+                float before = levels[i];
+                if (heard[i] > before) Glide(ref levels[i], heard[i], dt, 28f, 0.002f);
+                else levels[i] = Math.Max(heard[i], before - dt * 0.001f);
+                if (levels[i] != before) bars = true;
             }
-            if (moved) Invalidate();
-            int pace = curve ? 15 : 33; // the curve glides in steps of the screen, the music needs less
-            if (motion.Interval != pace) motion.Interval = pace;
+            if (belowOld || aboveOld || bars) { Invalidate(); Update(); }
+            else if (!music) motion.Stop();
+        }
+
+        // Mouse messages come before timers: without this a fast hand would leave no time for drawing
+        private void Follow()
+        {
+            Wake();
+            if (lastStep != 0 && (Stopwatch.GetTimestamp() - lastStep) * 1000 / Stopwatch.Frequency >= 10) Step();
         }
 
         private void Tell() { this.AccessibleName = Names[chosen] + " Hz: " + Text2(Gains[chosen]) + " dB"; }
@@ -3813,16 +3888,37 @@ namespace SpotifyOverlay
         private void Set(int band, float gain)
         {
             gain = Math.Max(-EqProfile.MaxGain, Math.Min(EqProfile.MaxGain, (float)Math.Round(gain * 2) / 2)); // half decibels
-            chosen = band;
             bool other = gain != Gains[band];
+            if (!other && chosen == band) return;
+            chosen = band;
             Gains[band] = gain;
-            if (held == band) shown[band] = gain; // stays under the mouse
             Tell();
-            Invalidate();
+            Changes();
             if (other && Changed != null) Changed(this, EventArgs.Empty);
         }
 
-        private void DragTo(int y) { Set(held, ((PlotTop + PlotBottom) / 2 - y) / ((PlotBottom - PlotTop) / 2) * EqProfile.MaxGain); }
+        private void DragTo(int y)
+        {
+            float gain = ((PlotTop + PlotBottom) / 2 - (y - grip)) / ((PlotBottom - PlotTop) / 2) * EqProfile.MaxGain;
+            pull = Math.Max(-EqProfile.MaxGain, Math.Min(EqProfile.MaxGain, gain));
+            Set(held, pull);
+            Follow();
+        }
+
+        private void Release()
+        {
+            if (held < 0) return;
+            held = -1;
+            Changes();
+        }
+
+        // The band under the mouse; -1: none, or the keys are in use
+        private void PointAt(int band)
+        {
+            if (band == hot) return;
+            hot = band;
+            Changes();
+        }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
@@ -3830,31 +3926,52 @@ namespace SpotifyOverlay
             if (e.Button == MouseButtons.Left)
             {
                 int band = BandAt(e.X);
+                PointAt(band);
                 if (e.Clicks > 1) Set(band, 0f);
-                else { held = band; DragTo(e.Y); }
+                else
+                {
+                    // On the point itself: it is taken as it is and does not jump to the mouse
+                    int off = e.Y - (int)Math.Round(Y(Gains[band]));
+                    grip = Math.Abs(off) <= GdiHelpers.S(10) ? off : 0;
+                    held = band;
+                    DragTo(e.Y);
+                }
             }
             base.OnMouseDown(e);
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
-            if (held >= 0) DragTo(e.Y);
-            int at = held >= 0 ? held : BandAt(e.X);
-            if (at != hot) { hot = at; Invalidate(); }
+            if (e.Location != lastMouse) // Windows also sends this message when nothing has moved
+            {
+                lastMouse = e.Location;
+                if (held >= 0) DragTo(e.Y);
+                PointAt(held >= 0 ? held : BandAt(e.X));
+            }
             base.OnMouseMove(e);
         }
 
-        protected override void OnMouseUp(MouseEventArgs e) { held = -1; base.OnMouseUp(e); }
-        protected override void OnMouseLeave(EventArgs e) { hot = -1; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { if (e.Button == MouseButtons.Left) Release(); base.OnMouseUp(e); }
+        protected override void OnMouseCaptureChanged(EventArgs e) { base.OnMouseCaptureChanged(e); if (!this.Capture) Release(); }
+        protected override void OnMouseLeave(EventArgs e) { PointAt(-1); base.OnMouseLeave(e); }
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             Point p = PointToClient(Cursor.Position);
-            if (ClientRectangle.Contains(p)) { int band = BandAt(p.X); Set(band, Gains[band] + (e.Delta > 0 ? 0.5f : -0.5f)); }
+            if (held < 0 && ClientRectangle.Contains(p))
+            {
+                if (turned != 0 && Math.Sign(turned) != Math.Sign(e.Delta)) turned = 0;
+                turned += e.Delta;
+                int steps = turned / 120;
+                turned -= steps * 120;
+                int band = BandAt(p.X);
+                PointAt(band);
+                if (steps != 0) Set(band, Gains[band] + steps * 0.5f);
+            }
             base.OnMouseWheel(e);
         }
 
-        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
-        protected override void OnLostFocus(EventArgs e) { held = -1; Invalidate(); base.OnLostFocus(e); }
+        protected override void OnGotFocus(EventArgs e) { Changes(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { held = -1; Changes(); base.OnLostFocus(e); }
         protected override bool IsInputKey(Keys k) { return k == Keys.Left || k == Keys.Right || k == Keys.Up || k == Keys.Down || base.IsInputKey(k); }
 
         protected override void OnKeyDown(KeyEventArgs e)
@@ -3862,64 +3979,115 @@ namespace SpotifyOverlay
             e.Handled = true;
             if (e.KeyCode == Keys.Left || e.KeyCode == Keys.Right)
             {
-                chosen = Math.Max(0, Math.Min(EqProfile.Bands - 1, chosen + (e.KeyCode == Keys.Left ? -1 : 1)));
-                Tell();
-                Invalidate();
+                int next = Math.Max(0, Math.Min(EqProfile.Bands - 1, chosen + (e.KeyCode == Keys.Left ? -1 : 1)));
+                Set(next, Gains[next]);
             }
             else if (e.KeyCode == Keys.Up || e.KeyCode == Keys.PageUp) Set(chosen, Gains[chosen] + (e.KeyCode == Keys.Up ? 0.5f : 3f));
             else if (e.KeyCode == Keys.Down || e.KeyCode == Keys.PageDown) Set(chosen, Gains[chosen] - (e.KeyCode == Keys.Down ? 0.5f : 3f));
             else if (e.KeyCode == Keys.Delete || e.KeyCode == Keys.D0) Set(chosen, 0f);
             else e.Handled = false;
+            if (e.Handled) PointAt(-1); // the keys count now, not the mouse that may still lie there
             base.OnKeyDown(e);
         }
+
+        private void DropPictures()
+        {
+            if (below != null) below.Dispose();
+            if (above != null) above.Dispose();
+            below = above = null;
+            belowOld = aboveOld = true;
+        }
+
+        private float LaneWidth { get { return 26 * GdiHelpers.UiScale; } }
+        private float LaneTop { get { return PlotTop - 8 * GdiHelpers.UiScale; } }
+        private float LaneHeight { get { return PlotBottom - PlotTop + 16 * GdiHelpers.UiScale; } }
+
+        protected override void OnPaintBackground(PaintEventArgs e) { } // the lower picture covers everything
 
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             float f = GdiHelpers.UiScale;
-            Color line = Dimmed ? Theme.TextDim : Accent;
+            if (Width < 1 || Height < 1) return;
+            if (below == null || below.Size != this.Size)
+            {
+                DropPictures();
+                below = new Bitmap(Width, Height, PixelFormat.Format32bppRgb);
+                above = new Bitmap(Width, Height, PixelFormat.Format32bppPArgb);
+                below.SetResolution(g.DpiX, g.DpiY);
+                above.SetResolution(g.DpiX, g.DpiY);
+            }
+            if (drawnAccent != Accent) { drawnAccent = Accent; belowOld = aboveOld = true; }
+            Color line = GdiHelpers.Mix(Theme.TextDim, Accent, lit);
+            if (belowOld) using (Graphics b = Graphics.FromImage(below)) DrawBelow(b, line);
+            if (aboveOld) using (Graphics b = Graphics.FromImage(above)) DrawAbove(b, line);
+            belowOld = aboveOld = false;
+
+            g.CompositingMode = CompositingMode.SourceCopy;
+            g.DrawImageUnscaled(below, 0, 0);
+            g.CompositingMode = CompositingMode.SourceOver;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), 14f * f))
-            using (LinearGradientBrush b = new LinearGradientBrush(new Rectangle(0, -1, 1, Height + 2), GdiHelpers.Mix(Theme.Input, line, Dimmed ? 0f : 0.07f), Theme.Input, LinearGradientMode.Vertical))
-            using (Pen p = new Pen(Theme.BorderInput, 1f)) { g.FillPath(b, path); g.DrawPath(p, path); }
-
-            const TextFormatFlags middle = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
-
-            // One lane for each band; the music rises in it
-            float lane = 26 * f, laneTop = PlotTop - 8 * f, laneHeight = PlotBottom - PlotTop + 16 * f;
-            using (SolidBrush back = new SolidBrush(Color.FromArgb(Theme.Light ? 14 : 12, Theme.TextPrimary)))
-            using (SolidBrush over = new SolidBrush(Color.FromArgb(26, line)))
-            using (LinearGradientBrush music = new LinearGradientBrush(new RectangleF(0, laneTop - 1, 1, laneHeight + 2), Color.FromArgb(120, line), Color.FromArgb(34, line), LinearGradientMode.Vertical))
+            // The music rises in the lanes
+            float wide = LaneWidth, top = LaneTop, height = LaneHeight;
+            using (LinearGradientBrush music = new LinearGradientBrush(new RectangleF(0, top - 1, 1, height + 2), Color.FromArgb(120, line), Color.FromArgb(34, line), LinearGradientMode.Vertical))
             {
                 for (int i = 0; i < EqProfile.Bands; i++)
                 {
-                    using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(X(i) - lane / 2, laneTop, lane, laneHeight), 9f * f))
-                    {
-                        g.FillPath(back, path);
-                        if (i == hot) g.FillPath(over, path);
-                    }
-                    float tall = levels[i] * laneHeight;
-                    if (tall < 3 * f) continue;
-                    using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(X(i) - lane / 2, laneTop + laneHeight - tall, lane, tall), Math.Min(9f * f, tall / 2))) g.FillPath(music, path);
+                    if (lane[i] > 0f)
+                        using (SolidBrush over = new SolidBrush(Color.FromArgb((int)(26 * lane[i]), line)))
+                        using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(X(i) - wide / 2, top, wide, height), 9f * f)) g.FillPath(over, path);
+                    float tall = levels[i] * height;
+                    if (tall < 2 * f) continue;
+                    using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(X(i) - wide / 2, top + height - tall, wide, tall), Math.Min(9f * f, tall / 2))) g.FillPath(music, path);
                 }
             }
+            g.DrawImageUnscaled(above, 0, 0);
+        }
+
+        private void DrawBelow(Graphics g, Color line)
+        {
+            float f = GdiHelpers.UiScale;
+            g.Clear(Theme.Main);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), 14f * f))
+            using (LinearGradientBrush b = new LinearGradientBrush(new Rectangle(0, -1, 1, Height + 2), GdiHelpers.Mix(Theme.Input, line, 0.07f * lit), Theme.Input, LinearGradientMode.Vertical))
+            using (Pen p = new Pen(Theme.BorderInput, 1f)) { g.FillPath(b, path); g.DrawPath(p, path); }
+
+            const TextFormatFlags middle = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
+            float wide = LaneWidth;
+            using (SolidBrush back = new SolidBrush(Color.FromArgb(Theme.Light ? 14 : 12, Theme.TextPrimary)))
+                for (int i = 0; i < EqProfile.Bands; i++)
+                    using (GraphicsPath path = GdiHelpers.CreateRoundRect(new RectangleF(X(i) - wide / 2, LaneTop, wide, LaneHeight), 9f * f)) g.FillPath(back, path);
             using (Pen p = new Pen(GdiHelpers.Mix(Theme.Input, Theme.TextDim, 0.5f), 1f))
             {
                 p.DashStyle = DashStyle.Dash;
                 float y = (float)Math.Round(Y(0));
-                g.DrawLine(p, X(0) - lane / 2, y, X(9) + lane / 2, y);
+                g.DrawLine(p, X(0) - wide / 2, y, X(9) + wide / 2, y);
             }
             for (int db = -12; db <= 12; db += 12)
                 TextRenderer.DrawText(g, Text2(db), this.Font, new Rectangle(0, (int)Y(db) - GdiHelpers.S(9), GdiHelpers.S(32), GdiHelpers.S(18)), Theme.TextDim, middle);
+            int strong = Marked;
+            for (int i = 0; i < EqProfile.Bands; i++)
+            {
+                Rectangle cell = new Rectangle((int)X(i) - GdiHelpers.S(22), Height - GdiHelpers.S(40), GdiHelpers.S(44), GdiHelpers.S(17));
+                TextRenderer.DrawText(g, Text2(Gains[i]), this.Font, cell, i == strong ? Theme.TextPrimary : GdiHelpers.Mix(Theme.TextMuted, Theme.TextPrimary, Gains[i] != 0f ? lit : 0f), middle);
+                cell.Y += GdiHelpers.S(16);
+                TextRenderer.DrawText(g, Names[i], this.Font, cell, Theme.TextDim, middle);
+            }
+        }
 
+        private void DrawAbove(Graphics g, Color line)
+        {
+            float f = GdiHelpers.UiScale;
+            g.Clear(Color.Transparent);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
             PointF[] curve = new PointF[EqProfile.Bands];
             for (int i = 0; i < curve.Length; i++) curve[i] = new PointF(X(i), Y(shown[i]));
             using (GraphicsPath area = new GraphicsPath())
-            using (LinearGradientBrush b = new LinearGradientBrush(new RectangleF(0, laneTop - 1, 1, laneHeight + 2), line, line, LinearGradientMode.Vertical))
+            using (LinearGradientBrush b = new LinearGradientBrush(new RectangleF(0, LaneTop - 1, 1, LaneHeight + 2), line, line, LinearGradientMode.Vertical))
             {
                 // Strong far away from the middle line, clear next to it
-                Color strong = Color.FromArgb(Dimmed ? 50 : 150, line), weak = Color.FromArgb(Dimmed ? 10 : 22, line);
+                Color strong = Color.FromArgb((int)(50 + 100 * lit), line), weak = Color.FromArgb((int)(10 + 12 * lit), line);
                 ColorBlend blend = new ColorBlend();
                 blend.Positions = new float[] { 0f, 0.5f, 1f };
                 blend.Colors = new Color[] { strong, weak, strong };
@@ -3931,27 +4099,21 @@ namespace SpotifyOverlay
                 g.FillPath(b, area);
             }
             // A soft glow around the line
-            for (int k = Dimmed ? 2 : 0; k < 3; k++)
+            for (int k = lit > 0f ? 0 : 2; k < 3; k++)
             {
-                using (Pen p = new Pen(Color.FromArgb(k == 0 ? 26 : k == 1 ? 48 : 255, line), (k == 0 ? 11f : k == 1 ? 6f : 2.6f) * f))
+                using (Pen p = new Pen(Color.FromArgb(k == 0 ? (int)(26 * lit) : k == 1 ? (int)(48 * lit) : 255, line), (k == 0 ? 11f : k == 1 ? 6f : 2.6f) * f))
                 {
                     p.LineJoin = LineJoin.Round;
                     p.StartCap = p.EndCap = LineCap.Round;
                     g.DrawCurve(p, curve, 0.4f);
                 }
             }
-
             for (int i = 0; i < EqProfile.Bands; i++)
             {
-                bool strong = i == hot || (hot < 0 && Focused && i == chosen);
-                float x = X(i), y = Y(shown[i]), r = (strong ? 8f : 6.5f) * f, core = (strong ? 4f : 3f) * f;
-                if (strong) using (SolidBrush b = new SolidBrush(Color.FromArgb(60, line))) g.FillEllipse(b, x - 14 * f, y - 14 * f, 28 * f, 28 * f);
+                float x = X(i), y = Y(shown[i]), r = (6.5f + 1.5f * marked[i]) * f, core = (3f + marked[i]) * f, halo = (8f + 6f * marked[i]) * f;
+                if (marked[i] > 0f) using (SolidBrush b = new SolidBrush(Color.FromArgb((int)(60 * marked[i]), line))) g.FillEllipse(b, x - halo, y - halo, 2 * halo, 2 * halo);
                 using (SolidBrush b = new SolidBrush(line)) g.FillEllipse(b, x - r, y - r, 2 * r, 2 * r);
                 using (SolidBrush b = new SolidBrush(Theme.Light ? Color.White : Theme.Main)) g.FillEllipse(b, x - core, y - core, 2 * core, 2 * core);
-                Rectangle cell = new Rectangle((int)x - GdiHelpers.S(22), Height - GdiHelpers.S(40), GdiHelpers.S(44), GdiHelpers.S(17));
-                TextRenderer.DrawText(g, Text2(Gains[i]), this.Font, cell, strong || (Gains[i] != 0f && !Dimmed) ? Theme.TextPrimary : Theme.TextMuted, middle);
-                cell.Y += GdiHelpers.S(16);
-                TextRenderer.DrawText(g, Names[i], this.Font, cell, Theme.TextDim, middle);
             }
         }
     }
@@ -11408,7 +11570,7 @@ namespace SpotifyOverlay
             switch (Equalizer.State)
             {
                 case Equalizer.Status.Working: return Lang.T("Wirkt auf die Musik von Spotify Lite.", "Changes the music of Spotify Lite.");
-                case Equalizer.Status.Failed: return Lang.T("Geht auf diesem PC nicht. Nötig ist Windows 10 ab Version 2004.", "Does not work on this PC. It needs Windows 10 version 2004 or later.");
+                case Equalizer.Status.Failed: return Lang.T("Geht gerade nicht. Nötig ist Windows 10 ab Version 2004.", "Does not work right now. It needs Windows 10 version 2004 or later.");
                 default: return Lang.T("Bereit: Wirkt, sobald Musik spielt.", "Ready: takes effect as soon as music plays.");
             }
         }
@@ -11431,11 +11593,13 @@ namespace SpotifyOverlay
             return free;
         }
 
-        private static bool IsPresetName(string name)
+        private static EqProfile FindPreset(string name)
         {
-            foreach (EqProfile p in EqProfile.Presets()) if (string.Equals(p.Name, name, StringComparison.CurrentCultureIgnoreCase)) return true;
-            return false;
+            foreach (EqProfile p in EqProfile.Presets()) if (string.Equals(p.Name, name, StringComparison.CurrentCultureIgnoreCase)) return p;
+            return null;
         }
+
+        private static bool IsPresetName(string name) { return FindPreset(name) != null; }
 
         // --- Lossless: only Soloist can play it. It says itself in which quality the song really arrives ---
         private bool raiseQuality = false; // UI thread; the next start of Soloist asks for Lossless
@@ -11668,18 +11832,30 @@ namespace SpotifyOverlay
             }
         }
 
-        // Codes from other people, one for each line. Returns how many were taken; the last one becomes the current sound.
+        // Finds a code in a line, also in the middle of a message
+        private static EqProfile FindCode(string line)
+        {
+            line = line.Trim().TrimStart('\uFEFF');
+            EqProfile p = EqProfile.Parse(line);
+            if (p != null) return p;
+            foreach (string word in line.Split(' ', '\t', '"', '<', '>', '`'))
+                if ((p = EqProfile.Parse(word.Trim('.', ',', '!', '?', ':', '(', ')', '*', '\''))) != null) return p;
+            return null;
+        }
+
+        // Codes from other people, one for each line. Returns how many were taken, -1: no room for more; the last one becomes the current sound.
         private int ImportProfiles(string text)
         {
             int taken = 0;
+            bool full = false;
             if (text == null || text.Length > 65536) return 0;
             foreach (string line in text.Split('\n'))
             {
-                if (ownProfiles.Count >= MaxProfiles) break;
-                EqProfile p = EqProfile.Parse(line.Trim().TrimStart('\uFEFF'));
+                EqProfile p = FindCode(line);
                 if (p == null) continue;
-                EqProfile known = FindProfile(p.Name);
+                EqProfile known = FindProfile(p.Name) ?? FindPreset(p.Name);
                 if (known != null && known.SameSound(p)) p = known;
+                else if (ownProfiles.Count >= MaxProfiles) { full = true; continue; }
                 else
                 {
                     p.Name = FreeName(p.Name);
@@ -11690,8 +11866,10 @@ namespace SpotifyOverlay
                 taken++;
             }
             if (taken > 0) SaveEqualizer();
-            return taken;
+            return taken == 0 && full ? -1 : taken;
         }
+
+        private void TellFull() { Tell("Equalizer", Lang.T("Mehr als 50 eigene Profile gehen nicht.", "No more than 50 own profiles are possible.")); }
 
         // place: null in the middle of the screen
         private void ShowEqualizerDialog(Point? place)
@@ -11810,7 +11988,7 @@ namespace SpotifyOverlay
                 if (name == "") return;
                 if (IsPresetName(name)) name = FreeName(name);
                 EqProfile old = FindProfile(name);
-                if (old == null && ownProfiles.Count >= MaxProfiles) { Tell(title, Lang.T("Mehr als 50 eigene Profile gehen nicht.", "No more than 50 own profiles are possible.")); return; }
+                if (old == null && ownProfiles.Count >= MaxProfiles) { TellFull(); return; }
                 if (old != null && !old.SameSound(equalizerNow) && !Ask(title, "\"" + old.Name + "\"" + Lang.T(" gibt es schon. Ersetzen?", " already exists. Replace it?"), Lang.T("Ersetzen", "Replace"), Lang.T("Abbrechen", "Cancel"))) return;
                 equalizerNow.Name = name;
                 if (old != null) ownProfiles[ownProfiles.IndexOf(old)] = equalizerNow.Copy();
@@ -11826,16 +12004,23 @@ namespace SpotifyOverlay
                 {
                     EqProfile p = equalizerNow.Copy();
                     if (p.Name == "") p.Name = Lang.T("Mein Profil", "My profile");
-                    try { Clipboard.SetText(p.ToCode()); state.Text = Lang.T("Code kopiert. Du kannst ihn jetzt verschicken.", "Code copied. You can send it now."); later.Stop(); later.Interval = 2500; later.Start(); }
-                    catch { }
+                    try { Clipboard.SetText(p.ToCode()); state.Text = Lang.T("Code kopiert. Du kannst ihn jetzt verschicken.", "Code copied. You can send it now."); }
+                    catch { state.Text = Lang.T("Kopieren ging nicht. Bitte noch einmal versuchen.", "Copying did not work. Please try again."); } // another program holds the clipboard
+                    later.Stop();
+                    later.Interval = 2500;
+                    later.Start();
                 });
                 m.Items.Add(Lang.T("Code einfügen...", "Paste code..."), null, delegate
                 {
                     string there = "";
                     try { there = Clipboard.GetText(); } catch { }
-                    string code = AskText(Lang.T("Code einfügen", "Paste code"), Lang.T("Der Code beginnt mit SLEQ1.", "The code starts with SLEQ1."), EqProfile.Parse(there) != null ? there.Trim() : "", 600);
+                    EqProfile found = null;
+                    if (there.Length <= 65536) foreach (string line in there.Split('\n')) found = found ?? FindCode(line);
+                    string code = AskText(Lang.T("Code einfügen", "Paste code"), Lang.T("Der Code beginnt mit SLEQ1.", "The code starts with SLEQ1."), found != null ? found.ToCode() : "", 600);
                     if (code == null) return;
-                    if (ImportProfiles(code) > 0) changed();
+                    int taken = ImportProfiles(code);
+                    if (taken > 0) changed();
+                    else if (taken < 0) TellFull();
                     else Tell(title, Lang.T("Das ist kein gültiger Code.", "This is not a valid code."));
                 });
                 m.Items.Add("-");
@@ -11850,6 +12035,7 @@ namespace SpotifyOverlay
                         try { if (new FileInfo(open.FileName).Length <= 65536) taken = ImportProfiles(File.ReadAllText(open.FileName, Encoding.UTF8)); }
                         catch (Exception ex) { DebugLog("Equalizer: " + ex.Message); }
                         if (taken > 0) changed();
+                        else if (taken < 0) TellFull();
                         else Tell(title, Lang.T("In dieser Datei ist kein gültiges Profil.", "There is no valid profile in this file."));
                     }
                 });
@@ -14600,8 +14786,12 @@ namespace SpotifyOverlay
         public static string CleanName(string name)
         {
             StringBuilder b = new StringBuilder();
-            foreach (char c in name ?? "")
+            name = name ?? "";
+            for (int i = 0; i < name.Length; i++)
             {
+                char c = name[i];
+                if (i + 1 < name.Length && char.IsSurrogatePair(c, name[i + 1])) { b.Append(c).Append(name[++i]); continue; }
+                if (char.IsSurrogate(c)) continue; // half an emoji: could not be written as a code
                 System.Globalization.UnicodeCategory kind = char.GetUnicodeCategory(c);
                 if (kind == System.Globalization.UnicodeCategory.Control || kind == System.Globalization.UnicodeCategory.Format || kind == System.Globalization.UnicodeCategory.LineSeparator || kind == System.Globalization.UnicodeCategory.ParagraphSeparator) continue;
                 b.Append(c);
@@ -14664,7 +14854,7 @@ namespace SpotifyOverlay
         {
             if (!AutoPreamp) return Preamp;
             double most = 0;
-            for (double f = 20; f < 20000; f *= 1.12) most = Math.Max(most, Response(Gains, f));
+            for (double f = 20; f < 20000; f *= 1.06) most = Math.Max(most, Response(Gains, f));
             return (float)-most;
         }
     }
@@ -14676,12 +14866,12 @@ namespace SpotifyOverlay
         private static readonly object gate = new object();
         private static readonly System.Threading.AutoResetEvent wake = new System.Threading.AutoResetEvent(false);
         private static System.Threading.Thread worker = null;
-        private static volatile bool quit = false;
         private static volatile string process = null; // null: off
         private static volatile float[] target = new float[EqProfile.Bands + 1]; // gains and preamp; replaced as a whole
         private static volatile Status status = Status.Off;
         private static volatile string problem = "";
         private static volatile int gaps = 0;
+        private static int workingSince = 0; // thread of the sound only
 
         public static Status State { get { return status; } }
         public static string Problem { get { return problem; } }
@@ -14702,10 +14892,8 @@ namespace SpotifyOverlay
             {
                 if (process == processName) return;
                 process = processName;
-                if (processName != null && (worker == null || quit))
+                if (processName != null && worker == null)
                 {
-                    if (worker != null) worker.Join(3000);
-                    quit = false;
                     status = Status.Waiting;
                     worker = new System.Threading.Thread(Work, 256 * 1024);
                     worker.IsBackground = true;
@@ -14713,7 +14901,6 @@ namespace SpotifyOverlay
                     worker.Priority = System.Threading.ThreadPriority.Highest;
                     worker.Start();
                 }
-                else if (processName == null) quit = true;
             }
             wake.Set();
         }
@@ -14721,8 +14908,9 @@ namespace SpotifyOverlay
         // Before the player or this program ends: the player gets its volume back
         public static void Stop()
         {
+            System.Threading.Thread w;
+            lock (gate) { w = worker; }
             Run(null);
-            System.Threading.Thread w = worker;
             if (w != null) w.Join(2000);
         }
 
@@ -14733,21 +14921,31 @@ namespace SpotifyOverlay
 
         private static void Work()
         {
-            while (!quit)
+            while (true)
             {
-                string name = process;
-                int pause = 1000;
-                try { if (name != null) pause = Play(name); }
+                string name;
+                lock (gate)
+                {
+                    name = process;
+                    if (name == null) // ends only here, so that switching off and on quickly needs no waiting
+                    {
+                        status = Status.Off;
+                        worker = null;
+                        return;
+                    }
+                }
+                int pause;
+                try { pause = Play(name); }
                 catch (Exception ex)
                 {
                     problem = ex.Message;
-                    status = Status.Failed;
-                    pause = 3000;
+                    bool worked = status == Status.Working && Environment.TickCount - workingSince > 3000; // Windows took something away for a moment: again at once
+                    status = worked ? Status.Waiting : Status.Failed;
+                    pause = worked ? 200 : 3000;
                 }
                 finally { AudioMixerHelper.SetDuck(null); }
-                if (!quit && pause > 0) wake.WaitOne(pause);
+                if (pause > 0) wake.WaitOne(pause);
             }
-            status = Status.Off;
         }
 
         // Runs until the player, the output device or the setting changes. Returns the pause in ms until the next try.
@@ -14794,6 +14992,7 @@ namespace SpotifyOverlay
                     Check(input.Start());
                     Check(output.Start());
                     AudioMixerHelper.SetDuck(name);
+                    workingSince = Environment.TickCount;
                     status = Status.Working;
                     problem = "";
 
@@ -14802,8 +15001,9 @@ namespace SpotifyOverlay
                     int quiet = 0;
                     bool idle = false;
                     int lastCheck = Environment.TickCount;
-                    while (!quit && process == name)
+                    while (true)
                     {
+                        bool leaving = process != name;
                         ready.WaitOne(200); // every 10 ms; Windows keeps no more than 30 ms
 
                         float level;
@@ -14854,14 +15054,23 @@ namespace SpotifyOverlay
                             if (most == 0f && stock > 2 * cushion) continue; // catches up during a silence
                             if (stock + n > room) { gaps++; continue; }
 
-                            filter.Set(target, n);
+                            filter.Set(target);
                             fade = filter.Apply(sound, n, 1f / (AudioMixerHelper.Duck * through[0]), 1f / (AudioMixerHelper.Duck * through[1]), fade);
+                            if (leaving) for (int i = 0; i < 2 * n; i++) sound[i] *= 1f - (i / 2 + 1f) / n; // fades out instead of breaking off
                             if (Listening) Remember(sound, n, rate);
                             IntPtr to;
                             Check(render.GetBuffer((uint)n, out to));
                             Marshal.Copy(sound, 0, to, 2 * n);
                             Check(render.ReleaseBuffer((uint)n, 0));
+                            if (leaving)
+                            {
+                                // Until it is played: Windows takes it in parts of 10 ms
+                                for (int i = 0; i < 25 && output.GetCurrentPadding(out stock) >= 0 && stock > 0; i++) System.Threading.Thread.Sleep(5);
+                                System.Threading.Thread.Sleep(15);
+                                break;
+                            }
                         }
+                        if (leaving) return 0;
 
                         if (idle && quiet > SleepAfter * (long)rate) { status = Status.Waiting; return UntilNext; }
                         int now = Environment.TickCount;
@@ -14878,7 +15087,6 @@ namespace SpotifyOverlay
                             if (current != null && samePid != pid) return 0;
                         }
                     }
-                    return 0;
                 }
                 finally
                 {
@@ -14892,44 +15100,81 @@ namespace SpotifyOverlay
 
         // The last moments of the finished sound for the bars in the window, only while that is open
         public static volatile bool Listening = false;
-        private const int HeardLength = 2048;
+        public static volatile Action SoundCame = null; // called by the thread of the sound when music comes after a silence
+        private const int HeardLength = 2048, HeardBits = 11;
         private static readonly float[] heard = new float[HeardLength];
-        private static volatile int heardAt = 0, heardRate = 48000, heardParts = 0;
+        private static volatile int heardAt = 0, heardRate = 48000, heardParts = 0, heardTime = 0;
         private static int seenParts = 0;
+        private static readonly float[] seenLevels = new float[EqProfile.Bands];
 
         private static void Remember(float[] s, int frames, int rate)
         {
-            int at = heardAt;
-            for (int i = 0; i < frames; i++)
+            int at = heardAt, part = Math.Max(1, rate / 44100); // devices with 96 kHz and more: as fine in the bass as the others
+            float most = 0f;
+            for (int i = 0; i + part <= frames; i += part)
             {
-                heard[at] = (s[2 * i] + s[2 * i + 1]) / 2;
+                float sum = 0f;
+                for (int k = 2 * i; k < 2 * (i + part); k++) sum += s[k];
+                heard[at] = sum / (2 * part);
+                most = Math.Max(most, Math.Abs(heard[at]));
                 at = (at + 1) % HeardLength;
             }
             heardAt = at;
-            heardRate = rate;
+            heardRate = rate / part;
+            if (most < 1e-5f) return; // silence
+            int now = Environment.TickCount;
+            bool again = heardParts == 0 || now - heardTime > HeardFor;
+            heardTime = now;
             heardParts++;
+            Action tell = SoundCame;
+            if (again && tell != null) tell();
         }
 
-        // Loudness of the ten bands, 0..1 (-60 to -6 dB). Called by the window only.
-        public static void Levels(float[] levels)
+        private const int HeardFor = 120; // ms; the music comes in parts, that long the last one counts
+
+        // Loudness of the ten bands, 0..1 (-60 to -6 dB). Called by the window only. false: nothing is playing
+        public static bool Levels(float[] levels)
         {
-            Array.Clear(levels, 0, levels.Length);
-            if (heardParts == seenParts) return; // silence, or the equalizer is off
-            seenParts = heardParts;
-            double[] re = new double[HeardLength], im = new double[HeardLength];
-            int bits = 11, at = heardAt;
-            for (int i = 0; i < HeardLength; i++)
+            int parts = heardParts;
+            bool music = parts != 0 && Environment.TickCount - heardTime <= HeardFor;
+            if (music && parts != seenParts) { seenParts = parts; Analyse(); }
+            if (music) Array.Copy(seenLevels, levels, levels.Length);
+            else Array.Clear(levels, 0, levels.Length);
+            return music;
+        }
+
+        // Fourier transform; its tables are made once
+        private static double[] re = null, im, cosines, sines, window;
+        private static int[] places;
+
+        private static void Analyse()
+        {
+            if (re == null)
             {
-                int turned = 0;
-                for (int k = 0; k < bits; k++) if ((i & (1 << k)) != 0) turned |= 1 << (bits - 1 - k);
-                re[turned] = heard[(at + i) % HeardLength] * (0.5 - 0.5 * Math.Cos(2 * Math.PI * i / HeardLength));
+                im = new double[HeardLength];
+                cosines = new double[HeardLength / 2];
+                sines = new double[HeardLength / 2];
+                window = new double[HeardLength];
+                places = new int[HeardLength];
+                for (int i = 0; i < HeardLength; i++)
+                {
+                    for (int k = 0; k < HeardBits; k++) if ((i & (1 << k)) != 0) places[i] |= 1 << (HeardBits - 1 - k);
+                    window[i] = 0.5 - 0.5 * Math.Cos(2 * Math.PI * i / HeardLength);
+                    if (i >= HeardLength / 2) continue;
+                    cosines[i] = Math.Cos(2 * Math.PI * i / HeardLength);
+                    sines[i] = -Math.Sin(2 * Math.PI * i / HeardLength);
+                }
+                re = new double[HeardLength];
             }
+            int at = heardAt;
+            for (int i = 0; i < HeardLength; i++) re[places[i]] = heard[(at + i) % HeardLength] * window[i];
+            Array.Clear(im, 0, HeardLength);
             for (int size = 2; size <= HeardLength; size *= 2)
             {
-                int half = size / 2;
+                int half = size / 2, step = HeardLength / size;
                 for (int k = 0; k < half; k++)
                 {
-                    double c = Math.Cos(2 * Math.PI * k / size), s = -Math.Sin(2 * Math.PI * k / size);
+                    double c = cosines[k * step], s = sines[k * step];
                     for (int a = k; a < HeardLength; a += size)
                     {
                         int b = a + half;
@@ -14939,17 +15184,16 @@ namespace SpotifyOverlay
                     }
                 }
             }
-            double step = heardRate / (double)HeardLength;
-            for (int band = 0; band < levels.Length; band++)
+            double width = heardRate / (double)HeardLength;
+            for (int band = 0; band < EqProfile.Bands; band++)
             {
                 double power = 0, f = EqProfile.Frequencies[band];
-                int from = Math.Max(1, (int)Math.Round(f / 1.4142 / step)), to = Math.Min(HeardLength / 2, Math.Max(from + 1, (int)Math.Round(f * 1.4142 / step)));
+                int from = Math.Max(1, (int)Math.Round(f / 1.4142 / width)), to = Math.Min(HeardLength / 2, Math.Max(from + 1, (int)Math.Round(f * 1.4142 / width)));
                 for (int i = from; i < to; i++) power += re[i] * re[i] + im[i] * im[i];
                 double db = 10 * Math.Log10(power / (HeardLength / 4.0) / (HeardLength / 4.0) / 1.5 + 1e-12);
-                levels[band] = (float)Math.Max(0, Math.Min(1, (db + 60) / 54));
+                seenLevels[band] = (float)Math.Max(0, Math.Min(1, (db + 60) / 54));
             }
         }
-
         internal sealed class Filter
         {
             private readonly int rate;
@@ -14958,7 +15202,8 @@ namespace SpotifyOverlay
             private readonly double[] memory = new double[EqProfile.Bands * 4];
             private double gain = 1.0, nextGain = 1.0;
             private float envelope = 0f;
-            private bool first = true;
+            private float[] goal = null;
+            private bool gliding = false;
 
             public Filter(int rate)
             {
@@ -14968,22 +15213,45 @@ namespace SpotifyOverlay
 
             public void Clear() { Array.Clear(memory, 0, memory.Length); envelope = 0f; }
 
-            // Glides to new values, so that moving a control makes no noise
-            public void Set(float[] want, int frames)
+            public void Set(float[] want)
             {
-                float step = first ? 1f : Math.Min(1f, frames / (rate * 0.03f));
+                if (want == goal) return;
+                bool first = goal == null;
+                goal = want;
+                gliding = true;
+                if (!first) return;
+                Glide(0);
+                gain = nextGain;
+            }
+
+            // To the new values in tiny steps, so that moving a control makes no noise. 0 frames: at once
+            private void Glide(int frames)
+            {
+                float step = frames == 0 ? 1f : 1f - (float)Math.Exp(-frames / (rate * 0.03));
+                gliding = false;
                 for (int i = 0; i <= EqProfile.Bands; i++)
                 {
-                    if (now[i] == want[i] && !first) continue;
-                    now[i] = Math.Abs(want[i] - now[i]) < 0.02f ? want[i] : now[i] + (want[i] - now[i]) * step;
+                    if (now[i] == goal[i]) continue;
+                    now[i] = Math.Abs(goal[i] - now[i]) < 0.02f ? goal[i] : now[i] + (goal[i] - now[i]) * step;
+                    if (now[i] != goal[i]) gliding = true;
                     if (i < EqProfile.Bands) EqProfile.Bell(EqProfile.Frequencies[i], rate, now[i], c[i]);
                 }
                 nextGain = Math.Pow(10, now[EqProfile.Bands] / 20);
-                if (first) gain = nextGain;
-                first = false;
             }
 
             public float Apply(float[] s, int frames, float left, float right, float fade)
+            {
+                for (int from = 0; from < frames; )
+                {
+                    int to = gliding ? Math.Min(frames, from + 32) : frames;
+                    if (gliding) Glide(to - from);
+                    fade = Apply(s, from, to, left, right, fade);
+                    from = to;
+                }
+                return fade;
+            }
+
+            private float Apply(float[] s, int from, int to, float left, float right, float fade)
             {
                 for (int b = 0; b < EqProfile.Bands; b++)
                 {
@@ -14992,7 +15260,7 @@ namespace SpotifyOverlay
                     for (int side = 0; side < 2; side++)
                     {
                         double m1 = memory[b * 4 + side * 2], m2 = memory[b * 4 + side * 2 + 1];
-                        for (int i = side; i < 2 * frames; i += 2)
+                        for (int i = 2 * from + side; i < 2 * to; i += 2)
                         {
                             double x = s[i], y = c0 * x + m1;
                             m1 = c1 * x - c3 * y + m2;
@@ -15004,9 +15272,9 @@ namespace SpotifyOverlay
                         memory[b * 4 + side * 2 + 1] = Math.Abs(m2) < 1e-18 ? 0 : m2;
                     }
                 }
-                double gainStep = (nextGain - gain) / frames;
+                double gainStep = (nextGain - gain) / (to - from);
                 float fadeStep = 1f / (rate * 0.05f), release = (float)Math.Exp(-1.0 / (rate * 0.12));
-                for (int i = 0; i < 2 * frames; i += 2)
+                for (int i = 2 * from; i < 2 * to; i += 2)
                 {
                     gain += gainStep;
                     if (fade < 1f) fade = Math.Min(1f, fade + fadeStep);
