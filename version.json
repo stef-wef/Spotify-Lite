@@ -1,7 +1,7 @@
 {
-  "version": "1.10.1",
-  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/d6b2e9fb037ff503966be21b11320bee270fd26e/release/Spotify_Lite.zip",
-  "sha256": "3dc30667d50e4c4704030197880c42a2203bf6f773ffa4c8e02a34859a36a919",
-  "notes": "• Equalizer in neuem Design: bewegte Balken zur Musik, An/Aus-Schalter und Pfeile zum Durchschalten der Profile\n• Der offene Equalizer wechselt die Farbe jetzt sofort mit dem Song\n• Die Lichtwelle beim Songwechsel läuft wieder nur oben\n• Beim Einschalten des PCs zeigt sich die App jetzt, statt unsichtbar zu starten",
-  "notes_en": "• Equalizer with a new design: bars that move with the music, an on/off switch and arrows to step through the profiles\n• The open equalizer now changes its color together with the song\n• The wave of light at a song change runs only at the top again\n• When the PC turns on, the app now shows itself instead of starting hidden"
+  "version": "1.11.0",
+  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/fbd0ae6f3487b3fadbf03a80e416aee45f96a900/release/Spotify_Lite.zip",
+  "sha256": "b21724e2cd05f647ae684c445aa1d9d7253721e8ed5e58d329314f00680e6e86",
+  "notes": "• Lossless: drei Punkte, dann \"Lossless...\". Braucht Soloist, den kleinen Player von Spotify, und Premium mit Lossless\n• Playlists und Lieblingssongs sortieren: neu oder alt hinzugefügt zuerst, nach Titel oder Künstler\n• Jam mit Freunden: Link aus der Spotify-App übernehmen und mit einem Klick teilen. Link zum Song per Rechtsklick\n• Equalizer: Profile nur noch über die Liste, die Pfeile sind weg\n• Neue Schrift und weichere Animationen bei Knöpfen, Schaltern und Fenstern",
+  "notes_en": "• Lossless: three dots, then \"Lossless...\". Needs Soloist, the small player by Spotify, and Premium with Lossless\n• Sort playlists and liked songs: recently or oldest added first, by title or artist\n• Jam with friends: takes over the link from the Spotify app and shares it with one click. Right-click a song to copy its link\n• Equalizer: profiles are chosen from the list only, the arrows are gone\n• New font and softer animations for buttons, switches and windows"
 }
