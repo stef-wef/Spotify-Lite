@@ -12141,10 +12141,7 @@ namespace SpotifyOverlay
                 lines.Add(equalizerOn ? "on" : "off");
                 lines.Add(equalizerNow.ToCode());
                 foreach (EqProfile p in ownProfiles) lines.Add(p.ToCode());
-                string fresh = EqualizerPath + ".new";
-                File.WriteAllLines(fresh, lines.ToArray(), Encoding.UTF8);
-                if (File.Exists(EqualizerPath)) File.Replace(fresh, EqualizerPath, null);
-                else File.Move(fresh, EqualizerPath);
+                SaveLines(EqualizerPath, lines);
             }
             catch (Exception ex) { DebugLog("Equalizer: " + ex.Message); }
         }
