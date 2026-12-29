@@ -24,7 +24,7 @@ Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB be
 - **Zuverlässige Audio-Ausgabe:** Wählt automatisch deinen PC (`Spotify Lite`) als aktives Gerät, hebt versehentliche Stummschaltung auf und erneuert Spotify-Tokens automatisch
 - **Dynamische Album-Farben:** Beim Songwechsel blenden Cover und Farben weich über, dazu läuft eine Lichtwelle durchs Overlay. Passt Akzentfarbe, Glow, Rand, Buttons und Slider automatisch ans aktuelle Cover an *(im Menü `⋯` unter `Farben vom Albumcover` abschaltbar)*
 - **Playlists, Lieblingssongs, Zuletzt & Suche:** Lange Listen werden vollständig geladen (bis 10'000 Titel), mit echten abgerundeten Cover-Thumbnails + gespeicherten **Letzten Suchanfragen**
-- **Herz & Playlists:** Laufenden Song mit dem Herz speichern oder mit dem Plus direkt in eine eigene Playlist legen (Auswahl mit Covern), jeden anderen Song per Rechtsklick
+- **Herz & Playlists:** Laufenden Song mit dem Herz speichern oder mit dem Plus direkt in eine eigene Playlist legen (Auswahl mit Covern), jeden anderen Song per Rechtsklick. Ein Häkchen zeigt, in welchen Playlists der Song schon ist, ein Klick darauf entfernt ihn dort
 - **Mini-Ansicht:** Ohne Maus schrumpft das Overlay weich auf Cover, Titel und Fortschritt, beim Darüberfahren kommen die Knöpfe zurück *(im Menü `⋯` abschaltbar)*
 - **Playlists mit einem Klick:** Ein Klick aufs Cover spielt die Playlist ab, ein Klick daneben öffnet sie. Zuletzt gespielte oder mit neuen Songs ergänzte Playlists stehen oben
 - **Suche beim Tippen:** Songs oder Playlists erscheinen ohne Enter, dazu der Suchverlauf. In jeder geöffneten Playlist filtert die **Lupe** nach Titel und Künstler
@@ -34,7 +34,7 @@ Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB be
 - **Medientasten:** Play/Pause, Weiter und Zurück von Tastatur, Maus oder Headset steuern die Musik, auch wenn das Overlay versteckt ist *(mit Soloist: beigetragen von [AimceptionGian](https://github.com/AimceptionGian))*
 - **Anpassbar:** Grösse stufenlos an einer Ecke ziehen, heller oder dunkler Modus, eigene Tastenkürzel, Start beim Einschalten des PCs, alle Songs gleich laut oder unverändert
 - **Deutsch & Englisch:** Richtet sich nach der Sprache von Windows (English on every PC that is not set to German)
-- **Lossless:** Mit Soloist, dem kleinen Player von Spotify, bis 24 Bit *(im Menü `⋯` unter `Lossless...`; dort steht auch, in welcher Qualität der laufende Song wirklich ankommt. Braucht Spotify Premium mit Lossless und mehr Internet. Spotify Lite kann es danach nicht wieder zurückstellen. Der normale Player spielt 320 kbit/s)*
+- **Lossless:** Mit Soloist, dem kleinen Player von Spotify, bis 24 Bit *(im Menü `⋯` unter `Lossless...`; dort steht auch, in welcher Qualität der laufende Song wirklich ankommt. Ist er Lossless, steht es oben unter dem Künstler. Braucht Spotify Premium mit Lossless und mehr Internet. Spotify Lite kann es danach nicht wieder zurückstellen. Der normale Player spielt 320 kbit/s)*
 - **Playlists sortieren:** Neu oder alt hinzugefügt zuerst, nach Titel oder Künstler, auch bei den Lieblingssongs. Ein Klick auf einen Song spielt in dieser Reihenfolge weiter *(bis zu 100 Songs am Stück)*. Die Playlist bei Spotify bleibt, wie sie ist
 - **Jam mit Freunden:** Den Link aus der Spotify-App kopieren, Spotify Lite übernimmt ihn und teilt ihn mit einem Klick *(den Jam selbst kann nur die Spotify-App starten)*. Den Link zu einem Song gibt es per Rechtsklick
 - **Flackerfreie Custom-UI:** Doppelt gepufferte Track-Liste, eigene dünne dunkle Scrollbar, flüssiger Seek-Balken, Shuffle & **`∞ Ähnliche Songs`** *(spielt nach dem letzten Song passende Musik weiter)*
@@ -47,7 +47,7 @@ Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB be
 ## Steuerung & Hotkeys
 
 - **`Alt + M`**: Overlay jederzeit ein-/ausblenden *(änderbar, weitere Kürzel für Play, Skip, Lautstärke und Herz im Menü unter `Tastenkürzel...`)*
-- **Rechtsklick auf einen Song**: Als Nächstes abspielen, zu Playlist oder Lieblingssongs hinzufügen, Link kopieren
+- **Rechtsklick auf einen Song**: Als Nächstes abspielen, zu Playlist oder Lieblingssongs hinzufügen, aus der offenen Playlist entfernen, Link kopieren
 - **`⋯` im Overlay**: Anmelden und Abmelden, heller Modus, Equalizer, Lossless, Jam, Tastenkürzel, Start beim Einschalten des PCs, Farben vom Albumcover, Hilfe bei fehlendem Ton, Player neu starten und Updates
 - **Ecke ziehen**: Overlay grösser oder kleiner machen
 - **Mausrad über dem Lautstärkeregler**: lauter oder leiser

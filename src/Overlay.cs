@@ -625,6 +625,7 @@ namespace SpotifyOverlay
         public int StartMs;          // where to go on after a restart of the player
         public int ListOrder;        // playlists: place in the list Spotify sends
         public DateTime AddedUtc;    // songs of a list: when they were added to it
+        public string ListedUri;     // songs of a list: its name there, where Spotify plays another version
         public string[] PlayOrder;   // songs of a sorted playlist: what plays before and after it
     }
 
@@ -1928,7 +1929,8 @@ namespace SpotifyOverlay
 
         // Choosing a playlist for a song: own look, "+" instead of play
         private bool pickMode = false;
-        private readonly Dictionary<string, bool> pickMarks = new Dictionary<string, bool>(); // playlist id -> added (false: on its way)
+        private readonly Dictionary<string, int> pickMarks = new Dictionary<string, int>(); // playlist id -> how often the song is in it (0: on its way)
+        private DateTime pickAddedUtc = DateTime.MinValue; // the check mark is seen first, then what a further click does
 
         public bool PickMode
         {
@@ -1953,14 +1955,30 @@ namespace SpotifyOverlay
             }
         }
 
-        public bool HasPickMark(string playlistId) { return pickMarks.ContainsKey(playlistId ?? ""); }
-
-        // null takes the mark away
-        public void SetPickMark(string playlistId, bool? added)
+        // -1: not in it, or not known yet
+        public int PickMark(string playlistId)
         {
-            if (added.HasValue) pickMarks[playlistId ?? ""] = added.Value;
+            int count;
+            return pickMarks.TryGetValue(playlistId ?? "", out count) ? count : -1;
+        }
+
+        public void SetPickMark(string playlistId, int count, bool justAdded = false)
+        {
+            if (count >= 0) pickMarks[playlistId ?? ""] = count;
             else pickMarks.Remove(playlistId ?? "");
+            if (justAdded) pickAddedUtc = DateTime.UtcNow;
             Invalidate();
+        }
+
+        private bool OffersRemoval(int mark, bool isHover) { return mark > 0 && isHover && (DateTime.UtcNow - pickAddedUtc).TotalMilliseconds > 1500; }
+
+        private string PickText(MediaItem item, bool isHover)
+        {
+            int mark = PickMark(item.PlaylistId);
+            if (OffersRemoval(mark, isHover)) return mark == 1 ? Lang.T("Klicken zum Entfernen", "Click to remove") : Lang.T("Klicken entfernt alle " + mark, "Click removes all " + mark);
+            string count = item.Duration ?? "";
+            if (mark <= 0) return count != "" ? count : item.Subtitle;
+            return (count != "" ? count + "  •  " : "") + (mark == 1 ? Lang.T("Schon drin", "Already in it") : Lang.T(mark + "× drin", mark + "× in it"));
         }
 
         public void ClearPickMarks() { pickMarks.Clear(); Invalidate(); }
@@ -2962,7 +2980,7 @@ namespace SpotifyOverlay
                 TextRenderer.DrawText(g, item.Title ?? "", fontTitle, titleRect, titleColor,
                     TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
 
-                TextRenderer.DrawText(g, (pickMode && !string.IsNullOrEmpty(item.Duration) ? item.Duration : item.Subtitle) ?? "", fontSubtitle, subRect, subColor,
+                TextRenderer.DrawText(g, (pickMode ? PickText(item, isHover) : item.Subtitle) ?? "", fontSubtitle, subRect, subColor,
                     TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
 
                 // Right duration / track count
@@ -3033,8 +3051,8 @@ namespace SpotifyOverlay
         // Right end of a row while a playlist is chosen: plus, on its way, added
         private void DrawPickButton(Graphics g, RectangleF r, MediaItem item, bool isHover)
         {
-            bool added;
-            bool marked = pickMarks.TryGetValue(item.PlaylistId ?? "", out added);
+            int mark = PickMark(item.PlaylistId);
+            bool marked = mark >= 0, added = mark > 0;
             bool full = marked ? added : isHover;
             if (full) g.FillEllipse(brBadgeActive, r);
             else g.DrawEllipse(marked ? penCardPlayingHoverBorder : penCardHoverBorder, r);
@@ -3043,6 +3061,7 @@ namespace SpotifyOverlay
             float cx = r.X + r.Width / 2f;
             float cy = r.Y + r.Height / 2f;
             if (!marked) DrawPlus(g, cx, cy, full ? penGlyphActive : penGlyphMuted);
+            else if (OffersRemoval(mark, isHover)) g.DrawLine(penGlyphActive, cx - 4.4f, cy, cx + 4.4f, cy);
             else if (added)
             {
                 g.DrawLines(penGlyphActive, new PointF[] { new PointF(cx - 4.6f, cy + 0.2f), new PointF(cx - 1.4f, cy + 3.4f), new PointF(cx + 4.8f, cy - 3.4f) });
@@ -4065,6 +4084,7 @@ namespace SpotifyOverlay
         // --- Shared Cached Fonts (zero GDI leaks) ---
         private Font fontTrack;
         private Font fontArtist;
+        private Font fontBadge;
         private Font fontTime;
         private Font fontSearch;
         private Font fontPlaceholder;
@@ -4232,7 +4252,7 @@ namespace SpotifyOverlay
         private string lastReportedBackendError = "";
         private readonly string debugLogPath;
         private const int MaxDebugLogBytes = 131072;
-        private const string AppVersion = "1.11.0";
+        private const string AppVersion = "1.11.1";
         private const string UpdateUrlPrefix = "https://github.com/stef-wef/Spotify-Lite/";
         private const string UpdateManifestUrl = "https://github.com/stef-wef/Spotify-Lite/raw/main/version.json";
         private const string TokenFileName = "d420a117a32841c2b3474932e49fb54b_token.json";
@@ -4824,9 +4844,79 @@ namespace SpotifyOverlay
         private void MoveHeaderControl(Control c, RectangleF to, int x, int y, int w, int h)
         {
             Rectangle r = baseBounds[c];
+            float up = badgeLift * GdiHelpers.UiScale * (c == lblTrack ? 7f : c == lblArtist ? 10f : 0f); // room for the badge
             c.Bounds = new Rectangle(
-                (int)Math.Round(Lerp(S(r.X), to.X + S(x), mini)), (int)Math.Round(Lerp(S(r.Y), to.Y + S(y), mini)),
+                (int)Math.Round(Lerp(S(r.X), to.X + S(x), mini)), (int)Math.Round(Lerp(S(r.Y) - up, to.Y + S(y), mini)),
                 (int)Math.Round(Lerp(S(r.Width), S(w), mini)), (int)Math.Round(Lerp(S(r.Height), S(h), mini)));
+        }
+
+        // --- "Lossless" below the artist, only while Soloist itself reports it for the running song ---
+        private float badgeAlpha = 0f, badgeLift = 0f; // 0 to 1: the badge, and title and artist making room for it
+        private bool badgeOn = false;
+        private DateTime badgeRoomUntilUtc = DateTime.MinValue; // between two songs the quality is unknown for a moment
+        private Timer badgeTimer;
+
+        private void UpdateBadge()
+        {
+            bool lossless;
+            string name = QualityName(out lossless);
+            if (!lossless && badgeOn) badgeRoomUntilUtc = DateTime.UtcNow.AddSeconds(3);
+            if (!lossless && (name != "" || !EngineAnswers)) badgeRoomUntilUtc = DateTime.MinValue;
+            badgeOn = lossless;
+            if (badgeAlpha == (badgeOn ? 1f : 0f) && badgeLift == badgeAlpha) return;
+            if (badgeTimer == null)
+            {
+                badgeTimer = new Timer();
+                badgeTimer.Interval = 15;
+                badgeTimer.Tick += delegate { StepBadge(); };
+            }
+            badgeTimer.Start();
+        }
+
+        private void StepBadge()
+        {
+            bool room = badgeOn || DateTime.UtcNow < badgeRoomUntilUtc;
+            float step = this.Visible ? 0.09f : 1f;
+            float lift = Math.Max(0f, Math.Min(1f, badgeLift + (room ? step : -step)));
+            float alpha = Math.Max(0f, Math.Min(1f, badgeAlpha + (badgeOn ? (lift > 0.5f ? step : 0f) : -2f * step)));
+            if (lift != badgeLift)
+            {
+                badgeLift = lift;
+                PlaceTitle();
+            }
+            if (alpha != badgeAlpha)
+            {
+                badgeAlpha = alpha;
+                headerPanel.Invalidate(new Rectangle(S(70), S(44), S(120), S(22)));
+            }
+            if (badgeAlpha == (badgeOn ? 1f : 0f) && badgeLift == badgeAlpha) badgeTimer.Stop();
+        }
+
+        private void PlaceTitle()
+        {
+            RectangleF to = MiniRect();
+            MoveHeaderControl(lblTrack, to, 57, 6, MINI_W - 69, 22);
+            MoveHeaderControl(lblArtist, to, 57, 26, MINI_W - 69, 18);
+        }
+
+        private void DrawBadge(Graphics g)
+        {
+            float alpha = badgeAlpha * Math.Max(0f, 1f - mini * 3f);
+            if (alpha <= 0f) return;
+            float u = GdiHelpers.UiScale;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            float width = g.MeasureString("Lossless", fontBadge, PointF.Empty, StringFormat.GenericTypographic).Width + 12f * u;
+            RectangleF r = new RectangleF(S(75), S(47), width, 14f * u);
+            using (SolidBrush br = new SolidBrush(GdiHelpers.Fade(textPrimary, alpha * 0.13f)))
+            using (GraphicsPath gp = GdiHelpers.CreateRoundRect(r, 4f * u)) g.FillPath(br, gp);
+            using (StringFormat f = new StringFormat(StringFormat.GenericTypographic))
+            using (SolidBrush br = new SolidBrush(GdiHelpers.Fade(textPrimary, alpha * 0.85f)))
+            {
+                f.Alignment = StringAlignment.Center;
+                f.LineAlignment = StringAlignment.Center;
+                g.DrawString("Lossless", fontBadge, br, r, f);
+            }
         }
 
         private RectangleF MiniProgressRect()
@@ -5024,6 +5114,7 @@ namespace SpotifyOverlay
                     e.Graphics.FillRectangle(glow, 0, 0, headerPanel.Width, headerPanel.Height);
                 }
                 if (fadeTimer.Enabled) DrawSongWave(e.Graphics);
+                DrawBadge(e.Graphics);
                 if (mini > 0f) DrawMiniProgress(e.Graphics);
             };
 
@@ -8258,8 +8349,11 @@ namespace SpotifyOverlay
                 delegate(List<MediaItem> list) { NotePlaylistChanges(list); cachedPlaylists = list; playlistsLoadedUtc = DateTime.UtcNow; }, true);
         }
 
+        private MediaItem openPlaylist = null; // the last one opened
+
         private void LoadPlaylistTracksAsync(MediaItem playlist)
         {
+            openPlaylist = playlist;
             string baseUrl = "https://api.spotify.com/v1/playlists/" + Uri.EscapeDataString(playlist.PlaylistId);
 
             // Spotify does not list the songs of some playlists (e.g. its own mixes), but can still play them.
@@ -8282,8 +8376,12 @@ namespace SpotifyOverlay
         private MediaItem ParseListed(object entry, string contextUri, int index)
         {
             MediaItem mi = ParseTrack(UnwrapTrack(entry), contextUri, index);
+            if (mi == null) return null;
             DateTime added;
-            if (mi != null && ParseUtc(SafeStr(entry as Dictionary<string, object>, "added_at"), out added)) mi.AddedUtc = added;
+            if (ParseUtc(SafeStr(entry as Dictionary<string, object>, "added_at"), out added)) mi.AddedUtc = added;
+            Dictionary<string, object> song = UnwrapTrack(entry);
+            string listed = song.ContainsKey("linked_from") ? SafeStr(song["linked_from"] as Dictionary<string, object>, "uri") : "";
+            mi.ListedUri = listed != "" ? listed : mi.Uri;
             return mi;
         }
 
@@ -8854,6 +8952,7 @@ namespace SpotifyOverlay
                         UpdateMediaKeys();
                         if (lblArtist.Text != a && (isExpanded || !holdStatus)) lblArtist.Text = a;
                         else if (lblArtist.Text == shownStatus) artistBeforeStatus = a;
+                        UpdateBadge();
                         if (!seekSlider.Held) lblTimeCur.Text = FormatMs(progMs);
                         lblTimeDur.Text = FormatMs(durMs);
 
@@ -9262,6 +9361,7 @@ namespace SpotifyOverlay
                     if (CanEditPlaylist(cachedPlaylists[i])) own.Add(cachedPlaylists[i]);
                 }
                 PopulateList(own, header, true, Lang.T("Keine eigene Playlist gefunden", "No playlist of your own found"));
+                MarkPlaylistsWithSong(own);
                 return;
             }
 
@@ -9281,7 +9381,15 @@ namespace SpotifyOverlay
                 },
                 delegate(int n) { return header; },
                 Lang.T("Keine eigene Playlist gefunden", "No playlist of your own found"), null,
-                delegate(List<MediaItem> own) { NotePlaylistChanges(every); cachedPlaylists = every; playlistsLoadedUtc = DateTime.UtcNow; }, true);
+                delegate(List<MediaItem> own)
+                {
+                    NotePlaylistChanges(every);
+                    cachedPlaylists = every;
+                    playlistsLoadedUtc = DateTime.UtcNow;
+                    List<MediaItem> sorted = new List<MediaItem>(own);
+                    SortPlaylists(sorted);
+                    MarkPlaylistsWithSong(sorted);
+                }, true);
         }
 
         // Spotify allows changes to own and collaborative playlists only
@@ -9292,18 +9400,238 @@ namespace SpotifyOverlay
 
         private int pickCount = 0; // makes an older "close in a moment" void
 
-        // The row shows a check mark as soon as Spotify has the song, then the view before comes back.
-        // Until then the song can be added to further playlists.
+        // --- Which playlists have the song already ---
+        // Spotify cannot be asked that, so the app reads the songs of the own playlists while the picker is open, the
+        // upper ones first. It keeps them in a small file until Spotify reports another version of the playlist.
+        private sealed class PlaylistSongs
+        {
+            public string Snapshot = "";
+            public string Songs = " "; // " id id id>listed ": where Spotify plays another version of a song, the one in the playlist follows
+        }
+
+        private Dictionary<string, PlaylistSongs> playlistSongs = null; // lock on songsLock; null: not read from the file yet
+        private readonly object songsLock = new object();
+        private readonly string playlistSongsPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "playlist_songs.txt");
+        private readonly Dictionary<string, DateTime> pickTouched = new Dictionary<string, DateTime>(); // UI thread; changed here since the picker was opened
+        private int markRun = 0; // UI thread writes; an older check ends
+
+        private static string ShortUri(string uri)
+        {
+            return uri.StartsWith("spotify:track:", StringComparison.Ordinal) ? uri.Substring(14) : uri;
+        }
+
+        // The entries of the song in the playlist, as they have to be named to remove them
+        private static List<string> FindSong(string songs, string uri)
+        {
+            List<string> found = new List<string>();
+            string id = ShortUri(uri);
+            for (int at = songs.IndexOf(id, StringComparison.Ordinal); at > 0; at = songs.IndexOf(id, at + id.Length, StringComparison.Ordinal))
+            {
+                int end = at + id.Length;
+                if (songs[at - 1] != ' ' && songs[at - 1] != '>') continue;
+                if (songs[end] == ' ') found.Add(uri);
+                else if (songs[end] == '>')
+                {
+                    string listed = songs.Substring(end + 1, songs.IndexOf(' ', end) - end - 1);
+                    found.Add(listed.Contains(":") ? listed : "spotify:track:" + listed);
+                }
+            }
+            return found;
+        }
+
+        private Dictionary<string, PlaylistSongs> KnownSongs() // call with the lock held
+        {
+            if (playlistSongs != null) return playlistSongs;
+            playlistSongs = new Dictionary<string, PlaylistSongs>();
+            try
+            {
+                if (File.Exists(playlistSongsPath))
+                {
+                    foreach (string line in File.ReadLines(playlistSongsPath, Encoding.UTF8))
+                    {
+                        string[] parts = line.Split('|');
+                        if (parts.Length != 3 || !parts[2].StartsWith(" ") || !parts[2].EndsWith(" ")) continue;
+                        PlaylistSongs s = new PlaylistSongs();
+                        s.Snapshot = parts[1];
+                        s.Songs = parts[2];
+                        playlistSongs[parts[0]] = s;
+                    }
+                }
+            }
+            catch (Exception ex) { DebugLog("Songs of the playlists not read: " + ex.Message); }
+            return playlistSongs;
+        }
+
+        // keep: the playlists there are; null keeps all
+        private void SaveKnownSongs(List<MediaItem> keep)
+        {
+            lock (songsLock)
+            {
+                if (playlistSongs == null) return;
+                if (keep != null)
+                {
+                    Dictionary<string, PlaylistSongs> left = new Dictionary<string, PlaylistSongs>();
+                    PlaylistSongs s;
+                    foreach (MediaItem pl in keep) if (playlistSongs.TryGetValue(pl.PlaylistId, out s)) left[pl.PlaylistId] = s;
+                    playlistSongs = left;
+                }
+                try
+                {
+                    List<string> lines = new List<string>();
+                    foreach (KeyValuePair<string, PlaylistSongs> kv in playlistSongs) lines.Add(kv.Key + "|" + kv.Value.Snapshot + "|" + kv.Value.Songs);
+                    File.WriteAllLines(playlistSongsPath, lines.ToArray(), Encoding.UTF8);
+                }
+                catch { }
+            }
+        }
+
+        private void ForgetKnownSongs()
+        {
+            markRun++;
+            lock (songsLock)
+            {
+                playlistSongs = null;
+                try { File.Delete(playlistSongsPath); } catch { }
+            }
+        }
+
+        // null: not known, or the playlist has changed since
+        private string SongsIfKnown(MediaItem pl)
+        {
+            lock (songsLock)
+            {
+                PlaylistSongs s;
+                return !string.IsNullOrEmpty(pl.SnapshotId) && KnownSongs().TryGetValue(pl.PlaylistId, out s) && s.Snapshot == pl.SnapshotId ? s.Songs : null;
+            }
+        }
+
+        private void KeepSongs(MediaItem pl, string songs)
+        {
+            if (string.IsNullOrEmpty(pl.SnapshotId)) return;
+            PlaylistSongs s = new PlaylistSongs();
+            s.Snapshot = pl.SnapshotId;
+            s.Songs = songs;
+            lock (songsLock) KnownSongs()[pl.PlaylistId] = s;
+        }
+
+        // Background thread. null: no longer wanted
+        private string ReadSongs(MediaItem pl, Func<bool> wanted)
+        {
+            StringBuilder sb = new StringBuilder(" ");
+            ForEachPage("https://api.spotify.com/v1/playlists/" + Uri.EscapeDataString(pl.PlaylistId) + "/items?fields=next,items(item(uri,linked_from(uri)),track(uri,linked_from(uri)))",
+                100, 20000, delegate(IList entries, int offset)
+                {
+                    foreach (object entry in entries)
+                    {
+                        Dictionary<string, object> song = UnwrapTrack(entry);
+                        string uri = SafeStr(song, "uri");
+                        if (uri == "" || uri.StartsWith("spotify:local:", StringComparison.Ordinal)) continue;
+                        sb.Append(ShortUri(uri));
+                        string listed = song.ContainsKey("linked_from") ? SafeStr(song["linked_from"] as Dictionary<string, object>, "uri") : "";
+                        if (listed != "" && listed != uri) sb.Append('>').Append(ShortUri(listed));
+                        sb.Append(' ');
+                    }
+                    if (entries.Count == 100) System.Threading.Thread.Sleep(150); // stay clear of the rate limit
+                    return wanted();
+                }, 0, wanted);
+            return wanted() ? sb.ToString() : null;
+        }
+
+        private void MarkPlaylistsWithSong(List<MediaItem> own)
+        {
+            int run = ++markRun;
+            string uri = pickUri;
+            pickTouched.Clear();
+            List<MediaItem> list = new List<MediaItem>(own);
+            List<MediaItem> all = new List<MediaItem>(cachedPlaylists);
+            Func<bool> wanted = delegate { return run == markRun && activeTab == "pick"; };
+            Action<MediaItem, string> mark = delegate(MediaItem pl, string songs)
+            {
+                int count = FindSong(songs, uri).Count;
+                if (count > 0) SafeUi(delegate { if (wanted() && !pickTouched.ContainsKey(pl.PlaylistId)) trackList.SetPickMark(pl.PlaylistId, count); });
+            };
+            Task.Run(delegate
+            {
+                List<MediaItem> open = new List<MediaItem>();
+                foreach (MediaItem pl in list)
+                {
+                    string songs = SongsIfKnown(pl);
+                    if (songs != null) mark(pl, songs);
+                    else if (!(pl.Duration ?? "").StartsWith("0 ")) open.Add(pl);
+                }
+                if (open.Count == 0) return;
+                int failed = 0;
+                foreach (MediaItem pl in open)
+                {
+                    if (!wanted()) break;
+                    try
+                    {
+                        string version = pl.SnapshotId;
+                        string songs = ReadSongs(pl, wanted);
+                        if (songs == null) break;
+                        lock (songsLock) { if (pl.SnapshotId == version) KeepSongs(pl, songs); } // not changed here meanwhile
+                        mark(pl, songs);
+                    }
+                    catch (Exception ex)
+                    {
+                        DebugLog("Songs of a playlist not read: " + ex.Message);
+                        if (++failed == 3) break;
+                    }
+                    System.Threading.Thread.Sleep(120);
+                }
+                if (run == markRun) SaveKnownSongs(all);
+            });
+        }
+
+        // UI thread, after a change made here: number of songs and version without asking Spotify for all playlists again
+        private void NoteOwnChange(MediaItem changed, int change, string songs, string snapshot)
+        {
+            List<MediaItem> same = cachedPlaylists.FindAll(delegate(MediaItem m) { return m.PlaylistId == changed.PlaylistId; });
+            if (!same.Contains(changed)) same.Add(changed); // the list was loaded again meanwhile
+            foreach (MediaItem pl in same)
+            {
+                int total;
+                if (int.TryParse((pl.Duration ?? "").Split(' ')[0], out total))
+                {
+                    total = Math.Max(0, total + change);
+                    pl.Duration = total + Lang.T(" Titel", total == 1 ? " song" : " songs");
+                }
+                lock (songsLock)
+                {
+                    pl.SnapshotId = snapshot;
+                    if (songs != null) KeepSongs(pl, songs);
+                }
+            }
+            if (snapshot == "") playlistsLoadedUtc = DateTime.MinValue;
+            Task.Run(delegate { SaveKnownSongs(null); });
+        }
+
+        // A click adds the song, or takes it out where it is already. After adding, the row shows a check mark as soon
+        // as Spotify has the song, then the view before comes back. Until then further playlists can be chosen.
         private void PickPlaylist(MediaItem pl)
         {
-            if (trackList.HasPickMark(pl.PlaylistId)) return; // a double click does not add it twice
-            trackList.SetPickMark(pl.PlaylistId, false);
+            int mark = trackList.PickMark(pl.PlaylistId);
+            DateTime last;
+            if (mark == 0 || (pickTouched.TryGetValue(pl.PlaylistId, out last) && (DateTime.UtcNow - last).TotalMilliseconds < 700)) return; // a double click counts once
+            pickTouched[pl.PlaylistId] = DateTime.MaxValue;
+            trackList.SetPickMark(pl.PlaylistId, 0);
             string uri = pickUri;
             int count = ++pickCount;
-            AddToPlaylist(pl, uri, delegate(bool added)
+            if (mark > 0)
+            {
+                RemoveFromPlaylist(pl, uri, delegate(bool removed)
+                {
+                    if (activeTab != "pick" || pickUri != uri) return;
+                    pickTouched[pl.PlaylistId] = DateTime.UtcNow;
+                    trackList.SetPickMark(pl.PlaylistId, removed ? -1 : mark);
+                });
+                return;
+            }
+            AddToPlaylist(pl, uri, delegate(bool added, int already)
             {
                 if (activeTab != "pick" || pickUri != uri) return;
-                trackList.SetPickMark(pl.PlaylistId, added ? true : (bool?)null);
+                pickTouched[pl.PlaylistId] = DateTime.UtcNow;
+                trackList.SetPickMark(pl.PlaylistId, added ? 1 : already > 0 ? already : -1, added);
                 if (!added || count != pickCount) return;
                 Timer close = new Timer();
                 close.Interval = 900;
@@ -9350,10 +9678,24 @@ namespace SpotifyOverlay
             }
         }
 
-        private void AddToPlaylist(MediaItem pl, string uri, Action<bool> done)
+        // done: added, or how often the song was in it before
+        private void AddToPlaylist(MediaItem pl, string uri, Action<bool, int> done)
         {
-            RunAction(Lang.T("Zu \"", "Added to \"") + pl.Title + Lang.T("\" hinzugefügt", "\""), delegate
+            RunAction(null, delegate
             {
+                string songs = SongsIfKnown(pl);
+                if (songs == null)
+                {
+                    try { songs = ReadSongs(pl, delegate { return true; }); }
+                    catch (Exception ex) { DebugLog("Songs of a playlist not read: " + ex.Message); } // then it is added without a look
+                }
+                int already = songs == null ? 0 : FindSong(songs, uri).Count;
+                if (already > 0)
+                {
+                    KeepSongs(pl, songs);
+                    SafeUi(delegate { done(false, already); ShowStatus(Lang.T("Schon in \"", "Already in \"") + pl.Title + "\""); });
+                    return;
+                }
                 Dictionary<string, object> body = new Dictionary<string, object>();
                 body["uris"] = new string[] { uri };
                 string answer;
@@ -9363,15 +9705,132 @@ namespace SpotifyOverlay
                 }
                 catch
                 {
+                    SafeUi(delegate { done(false, 0); });
+                    throw;
+                }
+                string snapshot = answer == "" ? "" : SafeStr(NewSerializer().Deserialize<Dictionary<string, object>>(answer), "snapshot_id");
+                MarkPlaylistUsed(pl.ContextUri, DateTime.UtcNow, snapshot);
+                SafeUi(delegate
+                {
+                    NoteOwnChange(pl, 1, songs == null ? null : songs + ShortUri(uri) + " ", snapshot);
+                    done(true, 0);
+                    ShowStatus(Lang.T("Zu \"", "Added to \"") + pl.Title + Lang.T("\" hinzugefügt", "\""));
+                });
+            });
+        }
+
+        // The open playlist, if the song is shown in it and may be taken out
+        private MediaItem PlaylistToTakeFrom(MediaItem item)
+        {
+            MediaItem pl = openPlaylist;
+            return activeTab == "playlists" && backShown && pl != null && userId != "" && CanEditPlaylist(pl)
+                && !string.IsNullOrEmpty(item.Uri) && item.ContextUri == pl.ContextUri ? pl : null;
+        }
+
+        private readonly HashSet<string> takingOut = new HashSet<string>(); // UI thread; on its way
+
+        private void TakeOutOfOpenPlaylist(MediaItem pl, MediaItem item)
+        {
+            string key = pl.PlaylistId + " " + item.Uri;
+            if (!takingOut.Add(key)) return;
+            List<string> found = new List<string>();
+            foreach (MediaItem m in filterOpen ? filterSource : trackList.Items) if (m.Uri == item.Uri) found.Add(m.ListedUri ?? m.Uri);
+            RemoveFromPlaylist(pl, item.Uri, delegate { takingOut.Remove(key); }, found);
+        }
+
+        // UI thread. The song disappears from the playlist where it is shown or kept, the list stays where it is.
+        private void DropFromLists(MediaItem pl, string uri)
+        {
+            Predicate<MediaItem> isGone = delegate(MediaItem m) { return !m.IsPlaylist && m.ContextUri == pl.ContextUri && m.Uri == uri; };
+            bool shown = activeTab == "playlists" && backShown && openPlaylist != null && openPlaylist.ContextUri == pl.ContextUri;
+            bool kept = pickFromItems != null && pickFromTab == "playlists" && pickFromBack && openPlaylist != null && openPlaylist.ContextUri == pl.ContextUri;
+            if (!shown && !kept) return;
+            List<MediaItem> whole = kept ? pickFromItems : filterOpen ? filterSource : trackList.Items;
+            ListRest rest = kept ? pickFromRest : listRest;
+
+            // Spotify finds a song to play by its place in the playlist
+            HashSet<MediaItem> every = new HashSet<MediaItem>(whole);
+            if (rest != null) every.UnionWith(rest.All);
+            List<int> places = new List<int>();
+            foreach (MediaItem m in every) if (isGone(m)) places.Add(m.TrackIndex);
+            if (places.Count == 0) return;
+            foreach (MediaItem m in every)
+            {
+                int before = 0;
+                foreach (int place in places) if (place < m.TrackIndex) before++;
+                m.TrackIndex -= before;
+            }
+            if (rest != null)
+            {
+                rest.All.RemoveAll(isGone);
+                rest.Next = Math.Max(0, rest.Next - places.Count);
+            }
+
+            List<MediaItem> left = whole.FindAll(delegate(MediaItem m) { return !isGone(m); });
+            string missing = Lang.T(", nicht alle geladen", ", not all loaded");
+            string title = pl.Title + " (" + left.Count + Lang.T(" Titel)", " songs)");
+            if (kept)
+            {
+                pickFromItems = left;
+                pickFromHeader = title + (pickFromHeader.EndsWith(missing, StringComparison.Ordinal) ? missing : "");
+                return;
+            }
+            float at = trackList.ScrollPosition;
+            if (filterOpen)
+            {
+                filterSource = left;
+                ApplyFilter();
+            }
+            else trackList.SetItems(left, Lang.T("Diese Playlist ist leer", "This playlist is empty"));
+            trackList.ScrollTo(at);
+            SetListTitle(title + (listTitle.EndsWith(missing, StringComparison.Ordinal) ? missing : ""));
+        }
+
+        // Takes out every copy of the song. listed: its entries, if they are known already
+        private void RemoveFromPlaylist(MediaItem pl, string uri, Action<bool> done, List<string> listed = null)
+        {
+            RunAction(null, delegate
+            {
+                string answer, songs;
+                List<string> found;
+                try
+                {
+                    songs = SongsIfKnown(pl);
+                    if (songs == null && listed == null) songs = ReadSongs(pl, delegate { return true; });
+                    found = listed ?? FindSong(songs, uri);
+                    List<object> items = new List<object>();
+                    foreach (string entry in new HashSet<string>(found))
+                    {
+                        Dictionary<string, object> one = new Dictionary<string, object>();
+                        one["uri"] = entry;
+                        items.Add(one);
+                    }
+                    Dictionary<string, object> body = new Dictionary<string, object>();
+                    body["items"] = items;
+                    answer = items.Count == 0 ? "" : ApiRequestPatient("DELETE", "https://api.spotify.com/v1/playlists/" + Uri.EscapeDataString(pl.PlaylistId) + "/items", NewSerializer().Serialize(body));
+                }
+                catch
+                {
                     SafeUi(delegate { done(false); });
                     throw;
                 }
-                SafeUi(delegate { done(true); });
                 string snapshot = answer == "" ? "" : SafeStr(NewSerializer().Deserialize<Dictionary<string, object>>(answer), "snapshot_id");
                 MarkPlaylistUsed(pl.ContextUri, DateTime.UtcNow, snapshot);
-                playlistsLoadedUtc = DateTime.MinValue; // song count changed
+                StringBuilder left = new StringBuilder(" ");
+                foreach (string entry in (songs ?? "").Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (FindSong(" " + entry + " ", uri).Count == 0) left.Append(entry).Append(' ');
+                }
+                SafeUi(delegate
+                {
+                    NoteOwnChange(pl, -found.Count, songs == null ? null : left.ToString(), snapshot);
+                    DropFromLists(pl, uri);
+                    done(true);
+                    ShowStatus(Lang.T("Aus \"", "Removed from \"") + pl.Title + Lang.T("\" entfernt", "\"") + (found.Count > 1 ? " (" + found.Count + "×)" : ""));
+                });
             });
         }
+
         // --- Order of the playlists: last played or last changed first ---
         // Spotify does not send these times with the list, so the app keeps its own small file: playlists it sees
         // playing, the ones in the listening history (covers the phone), songs added here, and own playlists whose
@@ -10588,7 +11047,7 @@ namespace SpotifyOverlay
 
         private Font[] CurrentFonts()
         {
-            return new Font[] { fontTrack, fontArtist, fontTime, fontSearch, fontPlaceholder, fontTab, fontBtnSmall, fontBtnBold, fontDrawerInfo, fontFooter };
+            return new Font[] { fontTrack, fontArtist, fontTime, fontSearch, fontPlaceholder, fontTab, fontBtnSmall, fontBtnBold, fontDrawerInfo, fontFooter, fontBadge };
         }
 
         private void CreateFonts()
@@ -10596,6 +11055,7 @@ namespace SpotifyOverlay
             float f = GdiHelpers.UiScale;
             fontTrack = GdiHelpers.MakeFont(Typeface.Strong, 10.2f, FontStyle.Bold);
             fontArtist = GdiHelpers.MakeFont(Typeface.Text, 8.6f, FontStyle.Regular);
+            fontBadge = GdiHelpers.MakeFont(Typeface.Strong, 7.0f, FontStyle.Bold);
             fontTime = GdiHelpers.MakeFont(Typeface.Text, 7.9f, FontStyle.Regular);
             fontSearch = GdiHelpers.MakeFont(Typeface.Text, 9.4f, FontStyle.Regular);
             fontPlaceholder = GdiHelpers.MakeFont(Typeface.Text, 9.1f, FontStyle.Regular);
@@ -10643,6 +11103,7 @@ namespace SpotifyOverlay
                 Rectangle r = kv.Value;
                 kv.Key.Bounds = new Rectangle(S(r.X), S(r.Y), S(r.Width), S(r.Height));
             }
+            PlaceTitle();
             trackList.ApplyScale();
             LayoutDrawer();
             this.Top = headerY; // the loop above has put the header back to the top
@@ -10707,6 +11168,7 @@ namespace SpotifyOverlay
         // The quality of the song became known or changed
         private void RefreshReady()
         {
+            UpdateBadge();
             if (shownReady != "" && lblFooterStatus.Text == shownReady) lblFooterStatus.Text = ReadyText();
         }
 
@@ -11601,6 +12063,16 @@ namespace SpotifyOverlay
                 if (SongLink(item.Uri) != "") m.Items.Add(Lang.T("Link zum Song kopieren", "Copy link to the song"), null, delegate { ShowStatus(CopyText(SongLink(item.Uri)) ? Lang.T("Link kopiert", "Link copied") : Lang.T("Kopieren hat nicht geklappt", "Copying did not work")); });
                 bool isLiked = activeTab == "liked" || (item.Uri == currentTrackUri && currentLiked);
                 m.Items.Add(isLiked ? Lang.T("Aus Lieblingssongs entfernen", "Remove from liked songs") : Lang.T("Zu Lieblingssongs hinzufügen", "Add to liked songs"), null, delegate { SetLiked(item.Uri, item.Title, !isLiked); });
+                MediaItem from = PlaylistToTakeFrom(item);
+                if (from != null)
+                {
+                    // Spotify only takes out all copies of a song at once
+                    int copies = (filterOpen ? filterSource : trackList.Items).FindAll(delegate(MediaItem s) { return s.Uri == item.Uri; }).Count;
+                    ToolStripItem takeOut = m.Items.Add(copies > 1 ? Lang.T("Aus dieser Playlist entfernen (alle " + copies + ")", "Remove from this playlist (all " + copies + ")")
+                        : Lang.T("Aus dieser Playlist entfernen", "Remove from this playlist"), null, delegate { TakeOutOfOpenPlaylist(from, item); });
+                    // Places move when a song goes, so not while further pages are on their way
+                    takeOut.Enabled = !(listLoading && listGeneration == viewGeneration) && (listRest == null || !listRest.Busy);
+                }
             }
             m.Show(Cursor.Position);
         }
@@ -12699,6 +13171,7 @@ namespace SpotifyOverlay
             catch (Exception ex) { DebugLog("Sign out: " + ex.Message); }
 
             cachedPlaylists.Clear();
+            ForgetKnownSongs();
             cachedLiked.Clear();
             likedRest = null;
             searchCache.Clear();
@@ -12812,7 +13285,7 @@ namespace SpotifyOverlay
         private void KeepEngineLink()
         {
             SoloistLink l = engineLink;
-            if (l != null && !useSoloist) { engineLink = null; l.Close(); }
+            if (l != null && !useSoloist) { engineLink = null; l.Close(); UpdateBadge(); }
             if (l != null || !useSoloist) return;
             engineLink = new SoloistLink(SoloistPortFile, delegate
             {
@@ -13662,6 +14135,7 @@ namespace SpotifyOverlay
                 corners.Dispose();
                 fadeTimer.Dispose();
             if (miniTimer != null) miniTimer.Dispose();
+            if (badgeTimer != null) badgeTimer.Dispose();
             if (leaveTimer != null) leaveTimer.Dispose();
             if (drawerTimer != null) drawerTimer.Dispose();
             if (ghostTimer != null) ghostTimer.Dispose();
@@ -13672,6 +14146,7 @@ namespace SpotifyOverlay
                 if (tip != null) { tip.Dispose(); tip = null; }
                 if (fontTrack != null) fontTrack.Dispose();
                 if (fontArtist != null) fontArtist.Dispose();
+            if (fontBadge != null) fontBadge.Dispose();
                 if (fontTime != null) fontTime.Dispose();
                 if (fontSearch != null) fontSearch.Dispose();
                 if (fontPlaceholder != null) fontPlaceholder.Dispose();

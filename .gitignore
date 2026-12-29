@@ -3,6 +3,7 @@ cache/
 credentials.json
 recent_searches.txt
 playlist_usage.txt
+playlist_songs.txt
 overlay_settings.txt
 equalizer.txt
 equalizer.txt.new
