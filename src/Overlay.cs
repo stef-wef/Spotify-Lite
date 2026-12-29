@@ -50,6 +50,9 @@ namespace SpotifyOverlay
             try { SetProcessDPIAware(); } catch { }
             GdiHelpers.ReadSystemScale();
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // TLS 1.2
+            ServicePointManager.DefaultConnectionLimit = 6; // 2 by default: a click would wait for a list that is loading
+            ServicePointManager.Expect100Continue = false;  // send the content right away instead of asking first
+            ServicePointManager.UseNagleAlgorithm = false;  // and do not hold small packets back
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
@@ -109,13 +112,14 @@ namespace SpotifyOverlay
                 using (Stream s = typeof(Typeface).Assembly.GetManifestResourceStream(name))
                 {
                     if (s == null) return false;
-                    byte[] data = new byte[s.Length];
-                    s.Read(data, 0, data.Length);
-                    IntPtr memory = Marshal.AllocCoTaskMem(data.Length); // stays in use until the app ends
-                    Marshal.Copy(data, 0, memory, data.Length);
-                    own.AddMemoryFont(memory, data.Length);
+                    int length = (int)s.Length;
+                    IntPtr memory = Marshal.AllocCoTaskMem(length); // stays in use until the app ends
+                    byte[] part = new byte[32768]; // in parts: an array of the whole font would stay in memory for long
+                    int n;
+                    for (int at = 0; at < length && (n = s.Read(part, 0, part.Length)) > 0; at += n) Marshal.Copy(part, 0, IntPtr.Add(memory, at), n);
+                    own.AddMemoryFont(memory, length);
                     uint count;
-                    return AddFontMemResourceEx(memory, (uint)data.Length, IntPtr.Zero, out count) != IntPtr.Zero && count > 0;
+                    return AddFontMemResourceEx(memory, (uint)length, IntPtr.Zero, out count) != IntPtr.Zero && count > 0;
                 }
             }
             catch { return false; }
@@ -4481,6 +4485,8 @@ namespace SpotifyOverlay
         private string activeTab = "playlists"; // playlists | liked | recent | search | queue | pick
         private string currentTrackUri = "";
         private string lastArtUrl = "";
+        private string failedArtUrl = ""; // this cover did not load, next try at artRetryUtc
+        private DateTime artRetryUtc = DateTime.MinValue;
         private int currentDurationMs = 0;
         private DateTime lastVolWrite = DateTime.MinValue;
 
@@ -5025,19 +5031,7 @@ namespace SpotifyOverlay
                     + "," + (int)Math.Round(savedUiScale * 100) + "," + string.Join(";", Array.ConvertAll<int, string>(hotkeys, Convert.ToString))
                     + "," + (autoMini ? "1" : "0") + "," + (useSoloist ? "1" : "0") + "," + (lightMode ? "1" : "0")
                     + "," + playlistSort + "," + likedSort;
-                // Written next to it and then swapped: a crash meanwhile leaves the old settings intact
-                string fresh = settingsPath + ".new";
-                try
-                {
-                    File.WriteAllText(fresh, text);
-                    if (File.Exists(settingsPath)) File.Replace(fresh, settingsPath, null);
-                    else File.Move(fresh, settingsPath);
-                }
-                catch
-                {
-                    try { File.Delete(fresh); } catch { }
-                    File.WriteAllText(settingsPath, text);
-                }
+                SaveSafely(settingsPath, delegate(string file) { File.WriteAllText(file, text); });
             }
             catch { }
         }
@@ -5972,6 +5966,29 @@ namespace SpotifyOverlay
             }
         }
 
+        // Written next to it and then swapped: a crash meanwhile leaves the old file intact
+        private static void SaveSafely(string path, Action<string> write)
+        {
+            string fresh = path + ".new";
+            try
+            {
+                write(fresh);
+                if (!MoveFileEx(fresh, path, 1)) throw new IOException(); // 1: replace the one that is there, in one step
+            }
+            catch
+            {
+                try { File.Delete(fresh); } catch { }
+                write(path);
+            }
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern bool MoveFileEx(string from, string to, int flags);
+
+        private static void SaveLines(string path, List<string> lines)
+        {
+            SaveSafely(path, delegate(string file) { File.WriteAllLines(file, lines, Encoding.UTF8); });
+        }
+
         private void LoadRecentSearches()
         {
             recentSearches.Clear();
@@ -6002,7 +6019,7 @@ namespace SpotifyOverlay
         {
             try
             {
-                File.WriteAllLines(recentSearchesPath, recentSearches.ToArray(), Encoding.UTF8);
+                SaveLines(recentSearchesPath, recentSearches);
             }
             catch { }
         }
@@ -7177,6 +7194,7 @@ namespace SpotifyOverlay
 
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             req.Method = method;
+            req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate; // lists arrive much smaller
             req.Headers.Add("Authorization", "Bearer " + token);
             req.Timeout = 6000;
             req.ReadWriteTimeout = 8000; // default 5 minutes: a stalled answer would stop all polling that long
@@ -8365,7 +8383,10 @@ namespace SpotifyOverlay
             playWhole.ImageUrl = playlist.ImageUrl;
             playWhole.Duration = "";
 
-            LoadListAsync(new string[] { baseUrl + "/items", baseUrl + "/tracks" }, 100, 2000,
+            // Only what ParseListed reads, Spotify would send about four times as much
+            string song = "(uri,name,duration_ms,linked_from(uri),artists(name),album(uri,images))";
+            string fields = "?fields=next,items(added_at,item" + song + ",track" + song + ")";
+            LoadListAsync(new string[] { baseUrl + "/items" + fields, baseUrl + "/tracks" + fields }, 100, 2000,
                 Lang.T("Lade ", "Loading ") + playlist.Title + "...", Lang.T("Songs werden geladen...", "Loading songs..."), true,
                 delegate(object entry, int index) { return ParseListed(entry, playlist.ContextUri, index); },
                 delegate(int n) { return playlist.Title + " (" + n + Lang.T(" Titel)", " songs)"); },
@@ -8864,7 +8885,7 @@ namespace SpotifyOverlay
                     Image loadedArt = null;
                     bool hasExtractedColor = false;
                     Color extractedAccent = accentGreen;
-                    if (!string.IsNullOrEmpty(artUrl) && artUrl != lastArtUrl)
+                    if (!string.IsNullOrEmpty(artUrl) && artUrl != lastArtUrl && (artUrl != failedArtUrl || DateTime.UtcNow >= artRetryUtc))
                     {
                         try
                         {
@@ -8885,7 +8906,12 @@ namespace SpotifyOverlay
                             }
                             lastArtUrl = artUrl;
                         }
-                        catch { }
+                        catch
+                        {
+                            // Not again with every poll: the title and the time wait for the picture
+                            artRetryUtc = DateTime.UtcNow.AddSeconds(artUrl == failedArtUrl ? 30 : 4); // the second time soon
+                            failedArtUrl = artUrl;
+                        }
                     }
 
                     if (uri != currentTrackUri) lock (autoplayLock) { userQueued.Remove(uri); }
@@ -9479,7 +9505,7 @@ namespace SpotifyOverlay
                 {
                     List<string> lines = new List<string>();
                     foreach (KeyValuePair<string, PlaylistSongs> kv in playlistSongs) lines.Add(kv.Key + "|" + kv.Value.Snapshot + "|" + kv.Value.Songs);
-                    File.WriteAllLines(playlistSongsPath, lines.ToArray(), Encoding.UTF8);
+                    SaveLines(playlistSongsPath, lines);
                 }
                 catch { }
             }
@@ -9870,7 +9896,7 @@ namespace SpotifyOverlay
             {
                 List<string> lines = new List<string>();
                 foreach (KeyValuePair<string, PlaylistUsage> kv in playlistUsage) lines.Add(kv.Key + "|" + kv.Value.UsedUtc.Ticks + "|" + kv.Value.Snapshot);
-                File.WriteAllLines(playlistUsagePath, lines.ToArray(), Encoding.UTF8);
+                SaveLines(playlistUsagePath, lines);
             }
             catch { }
         }
