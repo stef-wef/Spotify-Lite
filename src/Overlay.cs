@@ -3765,7 +3765,9 @@ namespace SpotifyOverlay
         private long lastStep = 0;
 
         // Only the bars move all the time. What lies below them (frame, lanes, texts) and above them (curve, points) is kept as a picture.
-        private Bitmap below = null, above = null;
+        private BufferedGraphicsContext store = null;
+        private BufferedGraphics below = null; // not a Bitmap: Windows would draw dark text on a light Bitmap with rough edges
+        private Bitmap above = null;
         private bool belowOld = true, aboveOld = true;
         private Color drawnAccent = Color.Empty;
 
@@ -3992,9 +3994,11 @@ namespace SpotifyOverlay
 
         private void DropPictures()
         {
-            if (below != null) below.Dispose();
+            if (below != null) { below.Dispose(); store.Dispose(); }
             if (above != null) above.Dispose();
-            below = above = null;
+            below = null;
+            store = null;
+            above = null;
             belowOld = aboveOld = true;
         }
 
@@ -4009,23 +4013,22 @@ namespace SpotifyOverlay
             Graphics g = e.Graphics;
             float f = GdiHelpers.UiScale;
             if (Width < 1 || Height < 1) return;
-            if (below == null || below.Size != this.Size)
+            if (above == null || above.Size != this.Size)
             {
                 DropPictures();
-                below = new Bitmap(Width, Height, PixelFormat.Format32bppRgb);
+                store = new BufferedGraphicsContext();
+                store.MaximumBuffer = new Size(Width + 1, Height + 1);
+                below = store.Allocate(g, new Rectangle(0, 0, Width, Height));
                 above = new Bitmap(Width, Height, PixelFormat.Format32bppPArgb);
-                below.SetResolution(g.DpiX, g.DpiY);
                 above.SetResolution(g.DpiX, g.DpiY);
             }
             if (drawnAccent != Accent) { drawnAccent = Accent; belowOld = aboveOld = true; }
             Color line = GdiHelpers.Mix(Theme.TextDim, Accent, lit);
-            if (belowOld) using (Graphics b = Graphics.FromImage(below)) DrawBelow(b, line);
+            if (belowOld) DrawBelow(below.Graphics, line);
             if (aboveOld) using (Graphics b = Graphics.FromImage(above)) DrawAbove(b, line);
             belowOld = aboveOld = false;
 
-            g.CompositingMode = CompositingMode.SourceCopy;
-            g.DrawImageUnscaled(below, 0, 0);
-            g.CompositingMode = CompositingMode.SourceOver;
+            below.Render(g);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             // The music rises in the lanes
             float wide = LaneWidth, top = LaneTop, height = LaneHeight;
