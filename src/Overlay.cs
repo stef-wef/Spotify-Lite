@@ -221,11 +221,11 @@ namespace SpotifyOverlay
         }
 
         // WebClient would wait up to 100 seconds for a server that does not answer
-        public static byte[] DownloadBytes(string url)
+        public static byte[] DownloadBytes(string url, int timeout = 8000)
         {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-            req.Timeout = 8000;
-            req.ReadWriteTimeout = 8000;
+            req.Timeout = timeout;
+            req.ReadWriteTimeout = timeout;
             try
             {
                 using (WebResponse resp = req.GetResponse())
@@ -8889,7 +8889,7 @@ namespace SpotifyOverlay
                     {
                         try
                         {
-                            using (MemoryStream ms = new MemoryStream(GdiHelpers.DownloadBytes(artUrl)))
+                            using (MemoryStream ms = new MemoryStream(GdiHelpers.DownloadBytes(artUrl, 3000)))
                             using (Image raw = Image.FromStream(ms))
                             {
                                 // Downscale cleanly to 96x96 (2x retina for 48px) -> tiny RAM + razor sharp
