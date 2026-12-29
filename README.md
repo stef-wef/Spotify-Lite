@@ -34,7 +34,9 @@ Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB be
 - **Medientasten:** Play/Pause, Weiter und Zurück von Tastatur, Maus oder Headset steuern die Musik, auch wenn das Overlay versteckt ist *(mit Soloist: beigetragen von [AimceptionGian](https://github.com/AimceptionGian))*
 - **Anpassbar:** Grösse stufenlos an einer Ecke ziehen, heller oder dunkler Modus, eigene Tastenkürzel, Start beim Einschalten des PCs, alle Songs gleich laut oder unverändert
 - **Deutsch & Englisch:** Richtet sich nach der Sprache von Windows (English on every PC that is not set to German)
-- **Hohe Qualität:** 320 kbit/s *(Lossless ist mit dem eingebauten Player nicht möglich)*
+- **Lossless:** Mit Soloist, dem kleinen Player von Spotify, bis 24 Bit *(im Menü `⋯` unter `Lossless...`; dort steht auch, in welcher Qualität der laufende Song wirklich ankommt. Braucht Spotify Premium mit Lossless und mehr Internet. Spotify Lite kann es danach nicht wieder zurückstellen. Der normale Player spielt 320 kbit/s)*
+- **Playlists sortieren:** Neu oder alt hinzugefügt zuerst, nach Titel oder Künstler, auch bei den Lieblingssongs. Ein Klick auf einen Song spielt in dieser Reihenfolge weiter *(bis zu 100 Songs am Stück)*. Die Playlist bei Spotify bleibt, wie sie ist
+- **Jam mit Freunden:** Den Link aus der Spotify-App kopieren, Spotify Lite übernimmt ihn und teilt ihn mit einem Klick *(den Jam selbst kann nur die Spotify-App starten)*. Den Link zu einem Song gibt es per Rechtsklick
 - **Flackerfreie Custom-UI:** Doppelt gepufferte Track-Liste, eigene dünne dunkle Scrollbar, flüssiger Seek-Balken, Shuffle & **`∞ Ähnliche Songs`** *(spielt nach dem letzten Song passende Musik weiter)*
 - **Unsichtbarer Player:** Kein offenes Terminal-Fenster nötig; Lautstärkeregler, auch mit dem Mausrad (verändert nur Spotify, nicht Spiel oder Discord)
 - **GitHub Auto-Updater:** Zeigt vor dem Laden, was neu ist. Prüft jedes Paket per SHA-256-Prüfsumme und startet die App danach in jedem Fall wieder. Sucht beim Start automatisch (und jederzeit im Menü `⋯`) auf neue Versionen — Login, Playlists und Suchverlauf bleiben erhalten
@@ -45,8 +47,8 @@ Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB be
 ## Steuerung & Hotkeys
 
 - **`Alt + M`**: Overlay jederzeit ein-/ausblenden *(änderbar, weitere Kürzel für Play, Skip, Lautstärke und Herz im Menü unter `Tastenkürzel...`)*
-- **Rechtsklick auf einen Song**: Als Nächstes abspielen, zu Playlist oder Lieblingssongs hinzufügen
-- **`⋯` im Overlay**: Anmelden und Abmelden, heller Modus, Equalizer, Tastenkürzel, Start beim Einschalten des PCs, Farben vom Albumcover, Hilfe bei fehlendem Ton, Player neu starten und Updates
+- **Rechtsklick auf einen Song**: Als Nächstes abspielen, zu Playlist oder Lieblingssongs hinzufügen, Link kopieren
+- **`⋯` im Overlay**: Anmelden und Abmelden, heller Modus, Equalizer, Lossless, Jam, Tastenkürzel, Start beim Einschalten des PCs, Farben vom Albumcover, Hilfe bei fehlendem Ton, Player neu starten und Updates
 - **Ecke ziehen**: Overlay grösser oder kleiner machen
 - **Mausrad über dem Lautstärkeregler**: lauter oder leiser
 - **Rechtsklick auf das Tray-Symbol** *(unten rechts bei der Uhr)*:
@@ -64,7 +66,7 @@ Ultra-leichtes, modernes Spotify-Overlay für Windows (~35 MB RAM statt ~1 GB be
 Am schnellsten hilft im Menü `⋯` der Punkt **`Hilfe, wenn kein Ton kommt...`**. Spotify sperrt den eingebauten Player für einen Teil der Konten, dort stehen zwei Wege, mit denen trotzdem Musik läuft.
 
 1. **Spotify Premium prüfen:** Spotify erlaubt Audio-Streaming über Drittanbieter-Engines nur mit einem aktiven **Spotify Premium** Account.
-2. **Lossless-Qualität deaktivieren:** Falls in der offiziellen Spotify-App (Handy/Desktop) **Lossless** aktiviert ist, bitte auf **Sehr hoch (320 kbit/s)** umstellen — sonst kann Spotify die Audio-Entschlüsselung ablehnen und Lieder werden nach wenigen Sekunden übersprungen.
+2. **Lossless-Qualität deaktivieren (nur beim normalen Player, nicht mit Soloist):** Falls in der offiziellen Spotify-App (Handy/Desktop) **Lossless** aktiviert ist, bitte auf **Sehr hoch (320 kbit/s)** umstellen — sonst kann Spotify die Audio-Entschlüsselung ablehnen und Lieder werden nach wenigen Sekunden übersprungen.
 3. **Windows-Audioformat:** In den Windows Sound-Einstellungen *(Geräteeigenschaften → Erweitert)* **16-Bit / 44100 Hz** oder **48000 Hz** wählen, falls der Player das Gerät ablehnt.
 4. **Ad-Blocker / Pi-hole / VPN:** Sicherstellen, dass `*.spotify.com` (insbesondere `ap-*.spotify.com` und `spclient.spotify.com`) nicht blockiert wird.
 5. **Fehlerprotokoll öffnen:** Rechtsklick aufs Tray-Symbol → **`Fehlerprotokoll öffnen`** und bei Bedarf teilen — enthält keine Passwörter oder Login-Tokens.
@@ -87,11 +89,12 @@ Start_und_Installieren.bat             1-Klick-Installer (auch für GitHub-ZIP)
 version.json                           Auto-Update-Manifest
 src/Overlay.cs                         Quellcode des C# WinForms Overlays
 assets/SpotifyLite.ico                 Multi-Auflösungs-Icon (16–256 px)
+assets/Inter-*.ttf                     Schrift Inter, wird in die EXE eingebaut
 config/app.toml                        Standard-Konfiguration für spotify_player
 build.bat                              Kompiliert app\SpotifyOverlay.exe (csc.exe, /warn:4 /warnaserror+)
 package.ps1                            Baut EXE, Release-ZIP und version.json (inkl. Prüfsumme)
 publish.ps1                            Veröffentlicht das gebaute Release (Code, ZIP, danach version.json)
-THIRD-PARTY-LICENSES.txt               Lizenz von spotify_player
+THIRD-PARTY-LICENSES.txt               Lizenzen von spotify_player und der Schrift Inter
 LIESMICH.txt                           Kurzanleitung (Deutsch)
 ```
 
@@ -105,4 +108,4 @@ Nutzt den in Windows integrierten .NET-Framework-C#-Compiler (`csc.exe`) — kei
 
 ## Hinweis / Danksagung
 
-Das Audio-Streaming im Hintergrund basiert auf dem Open-Source-Projekt [`spotify_player`](https://github.com/aome510/spotify-player) (MIT-Lizenz, siehe `THIRD-PARTY-LICENSES.txt`).
+Das Audio-Streaming im Hintergrund basiert auf dem Open-Source-Projekt [`spotify_player`](https://github.com/aome510/spotify-player) (MIT-Lizenz, siehe `THIRD-PARTY-LICENSES.txt`). Die Schrift ist [Inter](https://github.com/rsms/inter) von Rasmus Andersson (SIL Open Font License).

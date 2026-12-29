@@ -26,6 +26,9 @@ WICHTIGE HINWEISE:
 - Groesse: an einer Ecke des Overlays ziehen.
 - Lautstaerke: Mausrad ueber dem Regler.
 - Lupe in einer Playlist: Songs darin suchen.
+- Zwei Pfeile daneben: Songs sortieren, z.B. neu hinzugefuegt zuerst.
+- Lossless: drei Punkte -> "Lossless..." (braucht Soloist und Premium).
+- Jam mit Freunden: drei Punkte -> "Jam mit Freunden...".
 - Sleep-Timer: Rechtsklick aufs Symbol neben der Uhr.
 - An die Taskleiste anheften: Rechtsklick auf das neue "Spotify Lite"
   Icon auf deinem Desktop oder im Startmenue -> "An Taskleiste anheften".
@@ -38,7 +41,7 @@ WICHTIGE HINWEISE:
 
 FALLS KEIN TON KOMMT ODER LIEDER UEBERSPRINGEN:
 - Pruefe, ob dein Spotify-Konto Premium ist.
-- Falls in der offiziellen Spotify-App "Lossless" aktiviert ist,
+- Nur beim normalen Player, nicht mit Soloist: Falls in der offiziellen Spotify-App "Lossless" aktiviert ist,
   stelle die Audioqualitaet bitte auf "Sehr hoch" um.
 - Rechtsklick aufs Tray-Symbol -> "Fehlerprotokoll oeffnen" fuer genaue Diagnose.
 
