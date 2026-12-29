@@ -38,8 +38,10 @@ namespace SpotifyOverlay
         internal static readonly uint WM_SHOW_EXISTING = RegisterWindowMessage("WM_SPOTIFY_LITE_SHOW_EXISTING");
 
         [STAThread]
-        static void Main(string[] args)
+        static int Main(string[] args)
         {
+            int rate;
+            if (args != null && args.Length == 2 && args[0] == Equalizer.MeasureSwitch && int.TryParse(args[1], out rate)) return Equalizer.MeasureAlone(rate);
             try
             {
                 // .NET notes in this file which methods the start needs and compiles them on a second core the next time
@@ -79,10 +81,11 @@ namespace SpotifyOverlay
                 if (!createdNew)
                 {
                     if (!withWindows) PostMessage((IntPtr)0xFFFF, WM_SHOW_EXISTING, IntPtr.Zero, IntPtr.Zero);
-                    return;
+                    return 0;
                 }
                 Application.Run(new OverlayForm(autoLogin, withWindows));
             }
+            return 0;
         }
     }
 
@@ -15923,8 +15926,52 @@ namespace SpotifyOverlay
         private static float[] Measure(string device, int rate, int channels)
         {
             string key = device + "|" + rate + "|" + channels;
-            if (measured != key) { measuredThrough = Measure(rate); measured = key; }
+            if (measured != key) { measuredThrough = MeasureOutside(rate); measured = key; }
             return measuredThrough;
+        }
+
+        // Windows can only take the sound of a program together with that of the programs it has started. The player is one
+        // of those, and its music is far louder than the tone. So this program is started once more, only for the measuring.
+        public const string MeasureSwitch = "--measure-output";
+        private const int MeasureScale = 4000; // both sides fit into the exit code
+
+        private static float[] MeasureOutside(int rate)
+        {
+            ProcessStartInfo info = new ProcessStartInfo(Application.ExecutablePath, MeasureSwitch + " " + rate);
+            info.UseShellExecute = false;
+            info.CreateNoWindow = true;
+            using (Process p = Process.Start(info))
+            {
+                int began = Environment.TickCount;
+                while (!p.WaitForExit(50))
+                {
+                    if (process != null && Environment.TickCount - began < 6000) continue;
+                    try { p.Kill(); } catch { }
+                    throw new Exception("measure: no answer");
+                }
+                int code = p.ExitCode, left = code >> 16, right = code & 0xFFFF;
+                if (code <= 0 || left == 0 || right == 0) throw new Exception("measure: failed");
+                return new float[] { left / (float)MeasureScale, right / (float)MeasureScale };
+            }
+        }
+
+        // In the second program. 0: it did not work
+        public static int MeasureAlone(int rate)
+        {
+            int code = 0;
+            System.Threading.Thread t = new System.Threading.Thread(delegate()
+            {
+                try
+                {
+                    float[] through = Measure(rate);
+                    code = (int)Math.Round(through[0] * MeasureScale) << 16 | (int)Math.Round(through[1] * MeasureScale);
+                }
+                catch { }
+            });
+            t.IsBackground = true;
+            t.SetApartmentState(System.Threading.ApartmentState.MTA);
+            t.Start();
+            return t.Join(5000) ? code : 0;
         }
 
         private static float[] Measure(int rate)
