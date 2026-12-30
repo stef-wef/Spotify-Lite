@@ -1068,7 +1068,7 @@ namespace SpotifyOverlay
 
         private static bool CanSwap(string g)
         {
-            return g == "▶" || g == "⏸" || g == "♥" || g == "♡" || g == "🔁" || g == "🔂";
+            return g == "▶" || g == "⏸" || g == "♥" || g == "♡" || g == "🔁" || g == "🔂" || g == "♾";
         }
 
         protected override void OnVisibleChanged(EventArgs e)
@@ -1201,7 +1201,7 @@ namespace SpotifyOverlay
             return g == "▶" || g == "⏸" || g == "⏮" || g == "⏭"
                 || g == "🔍" || g == "✕" || g == "×" || g == "🔀"
                 || g == "🔊" || g == "🔉" || g == "🔇"
-                || g == "♥" || g == "♡" || g == "🔁" || g == "🔂" || g == "⋯" || g == "📱"
+                || g == "♥" || g == "♡" || g == "🔁" || g == "🔂" || g == "♾" || g == "⋯" || g == "📱"
                 || g == "+" || g == "⌄" || g == "⌃" || g == "☰" || g == "⇅" || g == "🎤";
         }
 
@@ -1316,6 +1316,21 @@ namespace SpotifyOverlay
                         if (glyph == "♥") using (SolidBrush br = new SolidBrush(color)) g.FillPath(br, heart);
                         g.DrawPath(p, heart);
                     }
+                }
+            }
+            else if (glyph == "♾")
+            {
+                using (Pen p = new Pen(color, 1.7f))
+                using (GraphicsPath loop = new GraphicsPath())
+                {
+                    loop.AddBezier(cx, cy, cx + 2.6f, cy - 3.4f, cx + 4f, cy - 3.7f, cx + 4.6f, cy - 3.7f);
+                    loop.AddBezier(cx + 4.6f, cy - 3.7f, cx + 8.4f, cy - 3.7f, cx + 8.4f, cy + 3.7f, cx + 4.6f, cy + 3.7f);
+                    loop.AddBezier(cx + 4.6f, cy + 3.7f, cx + 2f, cy + 3.7f, cx - 2f, cy - 3.7f, cx - 4.6f, cy - 3.7f);
+                    loop.AddBezier(cx - 4.6f, cy - 3.7f, cx - 8.4f, cy - 3.7f, cx - 8.4f, cy + 3.7f, cx - 4.6f, cy + 3.7f);
+                    loop.AddBezier(cx - 4.6f, cy + 3.7f, cx - 4f, cy + 3.7f, cx - 2.6f, cy + 3.4f, cx, cy);
+                    loop.CloseFigure();
+                    p.LineJoin = LineJoin.Round;
+                    g.DrawPath(p, loop);
                 }
             }
             else if (glyph == "🔁" || glyph == "🔂")
@@ -6077,7 +6092,9 @@ namespace SpotifyOverlay
             btnRepeat.ForeNormal = textMuted;
             btnRepeat.ForeHover = textPrimary;
             btnRepeat.Click += delegate { ToggleRepeat(); };
-            tip.SetToolTip(btnRepeat, Lang.T("Wiederholen: aus, alles, ein Song", "Repeat: off, all, one song"));
+            btnRepeat.MouseDoubleClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) ToggleRepeat(); }; // Windows reports the second quick click only here
+            btnRepeat.MouseUp += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Right) ToggleRepeatAll(); };
+            tip.SetToolTip(btnRepeat, Lang.T("Song einmal wiederholen\nDoppelklick: immer wieder, bis du ausschaltest oder überspringst\nRechtsklick: ganze Playlist oder Album", "Repeat the song once\nDouble click: again and again, until you switch it off or skip\nRight click: whole playlist or album"));
 
             btnMute = new ModernButton();
             btnMute.Glyph = "🔊";
@@ -9050,12 +9067,12 @@ namespace SpotifyOverlay
             if (controlPending && DateTime.UtcNow < rateLimitUntilUtc) { ShowStatus(Lang.T("Einen Moment, gleich geht es weiter", "Just a moment")); return; }
             if (wantedNext != null && url.EndsWith("/next", StringComparison.Ordinal))
             {
-                StopAppRepeat();
+                EndSongRepeat();
                 if (!wantedMoving) SkipToWanted();
                 return;
             }
             controlPending = true;
-            if (method == "POST") StopAppRepeat(); // skipped by hand
+            if (method == "POST") EndSongRepeat(); // skipped by hand
             if (method == "POST") skippedBackUtc = url.EndsWith("/previous", StringComparison.Ordinal) ? DateTime.UtcNow : DateTime.MinValue;
             string uriBefore = currentTrackUri;
             bool isPlay = url.IndexOf("/player/play", StringComparison.OrdinalIgnoreCase) >= 0;
@@ -9299,7 +9316,7 @@ namespace SpotifyOverlay
             lastStarted = item;
             lastStartedUtc = DateTime.UtcNow;
             int playGen = ++autoplayGeneration; // a newer click makes this start obsolete
-            if (item.Uri != repeatUri) StopAppRepeat();
+            if (item.Uri != (repeatUri != "" ? repeatUri : currentTrackUri)) EndSongRepeat();
             lock (autoplayLock) { pendingAutoplay.Clear(); pendingAutoplaySeed = ""; }
             string[] order = item.PlayOrder;
             runningOrderOf = item.ContextUri;
@@ -10218,7 +10235,7 @@ namespace SpotifyOverlay
 
                         if (repeat != "") NoteServerRepeat(repeat, uri);
                         CheckSleepEndOfTrack(uri, durMs - progMs);
-                        CheckAppRepeat(uri, songEnded);
+                        CheckSongRepeat(uri, songEnded, !songChanged && songEnded && progMs < durMs / 2);
                         CheckWantedOrder(uriBefore, uri, songChanged);
 
                         bool holdStatus = DateTime.UtcNow < statusHoldUntilUtc;
@@ -11657,24 +11674,34 @@ namespace SpotifyOverlay
         // --- Repeat ---
         private void SetRepeatButton(string mode)
         {
-            if (repeatMode == mode) return;
+            if (mode != "track") { repeatOnce = false; repeatAskedUri = ""; }
+            string glyph = mode != "track" ? "🔁" : repeatOnce ? "🔂" : "♾";
+            if (repeatMode == mode && btnRepeat.Glyph == glyph) return;
             repeatMode = mode;
-            btnRepeat.Glyph = mode == "track" ? "🔂" : "🔁";
+            btnRepeat.Glyph = glyph;
             btnRepeat.IsActive = mode != "off";
             btnRepeat.Invalidate();
         }
+
+        // One click: the song once more. Spotify only knows "again and again", so that is switched on and off again as soon
+        // as the song has started from the beginning.
+        private bool repeatOnce = false;
+        private bool repeatWasEndless = false;    // before the first of two quick clicks
+        private DateTime repeatClickUtc = DateTime.MinValue;
+        private readonly object repeatLock = new object();
 
         // Spotify repeats only inside an album or playlist. A song of Autoplay has none behind it, there the player
         // state forbids it (disallows: toggling_repeat_context, toggling_repeat_track). Such a song is repeated by
         // the app: it jumps back to the start shortly before the end.
         private volatile string repeatUri = "";   // song the app repeats; empty: Spotify does it, or nobody
         private string repeatAlbum = "";
+        private bool repeatReturned = false;      // the app has started the song again itself
         private bool repeatSlipped = false;       // the next song has started by itself while a jump was on its way
         private string currentAlbumUri = "";
         private string serverRepeat = "off";
         private string repeatAskedUri = "";
         private DateTime repeatAskedUtc = DateTime.MinValue;
-        private int repeatAskGen = 0;
+        private volatile int repeatAskGen = 0;
         private int repeatGen = 0;                // makes a planned jump void
         private DateTime repeatHoldUtc = DateTime.MinValue; // until then the last jump is still on its way
 
@@ -11692,6 +11719,7 @@ namespace SpotifyOverlay
             repeatUri = uri;
             repeatAlbum = currentAlbumUri;
             repeatSlipped = false;
+            repeatReturned = false;
             repeatHoldUtc = DateTime.MinValue;
             SetRepeatButton("track");
             ScheduleAppRepeat();
@@ -11718,12 +11746,18 @@ namespace SpotifyOverlay
             SetRepeatButton(mode);
         }
 
-        // UI thread, after every poll. songEnded: the song before was at its end, nobody skipped it.
-        private void CheckAppRepeat(string uri, bool songEnded)
+        // UI thread, after every poll. songEnded: the song before was at its end, nobody skipped it. restarted: it runs from the beginning again.
+        private void CheckSongRepeat(string uri, bool songEnded, bool restarted)
         {
-            if (repeatUri == "") return;
+            if (repeatUri == "")
+            {
+                if (repeatMode != "track" || repeatAskedUri == "") return; // not switched on here
+                if (uri != repeatAskedUri || (repeatOnce && restarted)) EndSongRepeat(); // another song was picked, or it had its second turn
+                return;
+            }
             if (uri == repeatUri)
             {
+                if (repeatOnce && (restarted || repeatReturned)) { EndSongRepeat(); return; }
                 repeatSlipped = false;
                 ScheduleAppRepeat();
             }
@@ -11771,6 +11805,7 @@ namespace SpotifyOverlay
         {
             string uri = repeatUri;
             repeatSlipped = false;
+            repeatReturned = true;
             repeatHoldUtc = DateTime.UtcNow.AddSeconds(6);
             string context = playingContextUri ?? repeatAlbum; // the built-in player refuses free lists of songs
             RunAction(null, delegate
@@ -11799,32 +11834,79 @@ namespace SpotifyOverlay
             });
         }
 
+        // One click: the song once more, or off if something is repeated. Two quick clicks: again and again, or off if it was that already
         private void ToggleRepeat()
+        {
+            bool quick = (DateTime.UtcNow - repeatClickUtc).TotalMilliseconds < SystemInformation.DoubleClickTime + 150;
+            repeatClickUtc = quick ? DateTime.MinValue : DateTime.UtcNow;
+            if (quick && !repeatWasEndless && currentTrackUri != "")
+            {
+                repeatOnce = false;
+                if (repeatMode != "track") { AskRepeat("track", true); return; }
+                SetRepeatButton("track");
+                ShowStatus(RepeatText());
+                return;
+            }
+            if (quick && repeatMode == "off") return;
+            repeatWasEndless = repeatMode == "track" && !repeatOnce;
+            if (repeatMode != "off") { AskRepeat("off", true); return; }
+            if (currentTrackUri == "") { ShowStatus(Lang.T("Es läuft gerade kein Song", "No song is playing")); return; }
+            repeatOnce = true;
+            AskRepeat("track", true);
+        }
+        private void ToggleRepeatAll()
+        {
+            if (repeatMode != "context" && repeatBlocked) { ShowStatus(Lang.T("Geht nur bei einer Playlist oder einem Album", "Only works with a playlist or an album")); return; }
+            AskRepeat(repeatMode == "context" ? "off" : "context", true);
+        }
+
+        // Skipped, another song picked, or repeated once
+        private void EndSongRepeat()
+        {
+            if (repeatMode == "track") AskRepeat("off", false);
+        }
+
+        private string RepeatText()
+        {
+            return repeatMode == "off" ? Lang.T("Wiederholen aus", "Repeat off")
+                : repeatMode == "context" ? Lang.T("Playlist oder Album wird wiederholt", "Repeating the playlist or album")
+                : repeatOnce ? Lang.T("Song wird einmal wiederholt", "Repeating this song once")
+                : Lang.T("Song wird immer wiederholt", "Repeating this song again and again");
+        }
+
+        private void AskRepeat(string next, bool tell)
         {
             string before = repeatMode;
             string uri = currentTrackUri;
             bool byApp = repeatUri != "";
-            string next = repeatMode == "off" ? (repeatBlocked ? "track" : "context") : (repeatMode == "context" ? "track" : "off");
-            if (next == "track" && repeatTrackBlocked && uri == "") { ShowStatus(Lang.T("Es läuft gerade kein Song", "No song is playing")); return; }
             int asked = ++repeatAskGen;
             repeatAskedUtc = DateTime.UtcNow;
-            repeatAskedUri = uri;
             repeatUri = "";
             repeatGen++;
             SetRepeatButton(next);
+            if (next == "track") repeatAskedUri = uri;
             if (next == "track" && repeatTrackBlocked)
             {
                 StartAppRepeat(uri);
-                ShowStatus(Lang.T("Song wird wiederholt", "Repeating this song"));
+                ShowStatus(RepeatText());
                 return;
             }
-            if (next == "off" && byApp && serverRepeat == "off") { ShowStatus(Lang.T("Wiederholen aus", "Repeat off")); return; }
-            RunAction(next == "off" ? Lang.T("Wiederholen aus", "Repeat off") : (next == "track" ? Lang.T("Song wird wiederholt", "Repeating this song") : Lang.T("Alles wird wiederholt", "Repeating all")), delegate
+            if (next == "off" && byApp && serverRepeat == "off") { if (tell) ShowStatus(RepeatText()); return; }
+            RunAction(null, delegate
             {
                 try
                 {
-                    ApiRequestPatient("PUT", AppendQueryParam("https://api.spotify.com/v1/me/player/repeat?state=" + next, "device_id", GetControlDeviceId()), null);
-                    SafeUi(delegate { if (asked == repeatAskGen) serverRepeat = next; });
+                    lock (repeatLock) // one after the other, and only the last click counts
+                    {
+                        if (asked != repeatAskGen) return;
+                        ApiRequestPatient("PUT", AppendQueryParam("https://api.spotify.com/v1/me/player/repeat?state=" + next, "device_id", GetControlDeviceId()), null);
+                    }
+                    SafeUi(delegate
+                    {
+                        if (asked != repeatAskGen) return;
+                        serverRepeat = next;
+                        if (tell) ShowStatus(RepeatText());
+                    });
                 }
                 catch (Exception ex)
                 {
@@ -11832,7 +11914,7 @@ namespace SpotifyOverlay
                     ReadWebExceptionDetails(ex as WebException, out code);
                     if (code == 403 && next == "track")
                     {
-                        SafeUi(delegate { if (asked == repeatAskGen) StartAppRepeat(uri); });
+                        SafeUi(delegate { if (asked == repeatAskGen) { StartAppRepeat(uri); ShowStatus(RepeatText()); } });
                         return;
                     }
                     SafeUi(delegate { if (asked == repeatAskGen) SetRepeatButton(before); });
@@ -11840,7 +11922,6 @@ namespace SpotifyOverlay
                 }
             });
         }
-
         // --- Playback device ---
         private class PlayDevice
         {
