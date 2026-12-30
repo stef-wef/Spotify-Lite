@@ -1202,7 +1202,7 @@ namespace SpotifyOverlay
                 || g == "🔍" || g == "✕" || g == "×" || g == "🔀"
                 || g == "🔊" || g == "🔉" || g == "🔇"
                 || g == "♥" || g == "♡" || g == "🔁" || g == "🔂" || g == "⋯" || g == "📱"
-                || g == "+" || g == "⌄" || g == "⌃" || g == "☰" || g == "⇅";
+                || g == "+" || g == "⌄" || g == "⌃" || g == "☰" || g == "⇅" || g == "🎤";
         }
 
         private static void DrawVectorGlyph(Graphics g, string glyph, Color color, float w, float h, bool isCircle, float turn, float wave)
@@ -1378,6 +1378,30 @@ namespace SpotifyOverlay
                     g.DrawLines(p, new PointF[] { new PointF(cx - 6f, cy - 2.4f), new PointF(cx - 3.4f, cy - 5f), new PointF(cx - 0.8f, cy - 2.4f) });
                     g.DrawLine(p, cx + 3.4f, cy - 5f, cx + 3.4f, cy + 5f);
                     g.DrawLines(p, new PointF[] { new PointF(cx + 0.8f, cy + 2.4f), new PointF(cx + 3.4f, cy + 5f), new PointF(cx + 6f, cy + 2.4f) });
+                }
+            }
+            else if (glyph == "🎤")
+            {
+                using (Pen p = new Pen(color, 1.55f))
+                {
+                    p.StartCap = LineCap.Round;
+                    p.EndCap = LineCap.Round;
+                    // Held at an angle: round head, slim handle
+                    p.LineJoin = LineJoin.Round;
+                    GraphicsState before = g.Save();
+                    g.TranslateTransform(cx, cy);
+                    g.ScaleTransform(0.8f, 0.8f);
+                    g.TranslateTransform(-12f, -12f);
+                    p.Width = 1.9f;
+                    g.DrawArc(p, 11f, 3f, 10f, 10f, 168.5f, 293f);
+                    using (GraphicsPath handle = new GraphicsPath())
+                    {
+                        handle.AddLine(15f, 12.9f, 11.1f, 9f);
+                        handle.AddArc(3f, 17f, 4f, 4f, 225f, -180f);
+                        handle.CloseFigure();
+                        g.DrawPath(p, handle);
+                    }
+                    g.Restore(before);
                 }
             }
             else if (glyph == "📱")
@@ -5267,6 +5291,7 @@ namespace SpotifyOverlay
             RememberBounds(this);
             InitMiniView();
             ApplyUiSize(Math.Min(savedUiScale * GdiHelpers.SystemScale, LargestScale()));
+            if (lyricsOn) { SetDrawerRoom(false); ApplyRoundedRegion(); }
             ApplyLightMode(); // built dark up to here
 
             // Started by Windows: visible, but the window in front keeps the keyboard
@@ -5333,7 +5358,7 @@ namespace SpotifyOverlay
                 if (this.Visible && AdvanceProgressLocally()) return;
                 PollNowPlayingAsync();
             };
-            this.VisibleChanged += delegate { if (this.Visible) { ShowFullView(); UpdateArrow(); } DrawCorners(); };
+            this.VisibleChanged += delegate { if (this.Visible) { ShowFullView(); UpdateArrow(); } DrawCorners(); FollowLyrics(); };
             this.VisibleChanged += delegate { if (this.Visible && this.IsHandleCreated && pollTimer != null) PollNowPlayingAsync(); };
             pollTimer.Start();
         }
@@ -5440,7 +5465,7 @@ namespace SpotifyOverlay
 
         private RectangleF MiniRect()
         {
-            return new RectangleF(miniRight ? S(W - MINI_W) : 0, miniBottom ? S(H_COMPACT - MINI_H) : 0, S(MINI_W), S(MINI_H));
+            return new RectangleF(miniRight ? S(W - MINI_W) : 0, miniBottom ? HeaderHeight - MiniHeight : 0, S(MINI_W), MiniHeight);
         }
 
         // Visible part of the window
@@ -5455,11 +5480,12 @@ namespace SpotifyOverlay
             {
                 // Only the header; no corners where the moving drawer joins it
                 float beyond = Math.Min(DrawerJoin, drawerPanel.Height * drawerOpen);
-                return new RectangleF(0, drawerUp ? -beyond : 0, this.Width, S(H_COMPACT) + beyond);
+                return new RectangleF(0, drawerUp ? -beyond : 0, this.Width, HeaderHeight + beyond);
             }
-            if (mini <= 0f) return new RectangleF(0, 0, this.Width, this.Height);
+            int height = lyricsMoving && !isExpanded ? HeaderHeight : this.Height;
+            if (mini <= 0f) return new RectangleF(0, 0, this.Width, height);
             RectangleF to = MiniRect();
-            return new RectangleF(Lerp(0, to.X, mini), Lerp(0, to.Y, mini), Lerp(this.Width, to.Width, mini), Lerp(this.Height, to.Height, mini));
+            return new RectangleF(Lerp(0, to.X, mini), Lerp(0, to.Y, mini), Lerp(this.Width, to.Width, mini), Lerp(height, to.Height, mini));
         }
 
         private bool PointerInside()
@@ -5488,7 +5514,7 @@ namespace SpotifyOverlay
             leaveTimer.Tick += delegate
             {
                 if (!autoMini || !this.Visible || miniTo == 1f) { leaveTimer.Stop(); return; }
-                bool busy = isExpanded || drawerMoving || openMenus > 0 || Control.MouseButtons != MouseButtons.None
+                bool busy = isExpanded || drawerMoving || lyricsMoving || openMenus > 0 || Control.MouseButtons != MouseButtons.None
                     || !this.CanFocus || loginInProgress || updateInProgress; // CanFocus: false while a dialog is open
                 if (busy || PointerInside())
                 {
@@ -5703,6 +5729,8 @@ namespace SpotifyOverlay
                     lightMode = parts.Length >= 9 && parts[8].Trim() == "1"; // v1.7.0
                     playlistSort = ReadSort(parts, 9);
                     likedSort = ReadSort(parts, 10);
+                    lyricsOn = parts.Length >= 12 && parts[11].Trim() == "1"; // v1.13.0
+                    if (lyricsOn) lyricsRoomTime = 1f;
                     if (parts.Length >= 6)
                     {
                         int percent;
@@ -5746,7 +5774,7 @@ namespace SpotifyOverlay
         {
             try
             {
-                if (this.Visible && !resizing && !beingDragged) SaveSettings();
+                if (this.Visible && !resizing && !beingDragged && !lyricsMoving) SaveSettings();
             }
             catch { }
         }
@@ -5761,7 +5789,7 @@ namespace SpotifyOverlay
                 string text = this.Left + "," + (this.Top + headerPanel.Top) + "," + (isAutoplay ? "1" : "0") + "," + (dynamicAlbumTheme ? "1" : "0")
                     + "," + (int)Math.Round(savedUiScale * 100) + "," + string.Join(";", Array.ConvertAll<int, string>(hotkeys, Convert.ToString))
                     + "," + (autoMini ? "1" : "0") + "," + (useSoloist ? "1" : "0") + "," + (lightMode ? "1" : "0")
-                    + "," + playlistSort + "," + likedSort;
+                    + "," + playlistSort + "," + likedSort + "," + (lyricsOn ? "1" : "0");
                 SaveSafely(settingsPath, delegate(string file) { File.WriteAllText(file, text); });
             }
             catch { }
@@ -5785,7 +5813,7 @@ namespace SpotifyOverlay
             HeaderGlow(out above, out below);
             corners.Draw(this, Rectangle.Round(ShapeRect()), 16f * GdiHelpers.UiScale, delegate(int y)
             {
-                float at = (y - headerPanel.Top) / (float)headerPanel.Height;
+                float at = (y - headerPanel.Top) / (float)HeaderHeight;
                 return at < 0f || at >= 1f ? borderOuter : GdiHelpers.Mix(borderOuter, glow, (above + (below - above) * at) / 255f);
             });
         }
@@ -5832,14 +5860,16 @@ namespace SpotifyOverlay
                 HeaderGlow(out above, out below);
                 using (LinearGradientBrush glow = new LinearGradientBrush(
                     new Point(0, 0),
-                    new Point(0, headerPanel.Height),
+                    new Point(0, HeaderHeight),
                     Color.FromArgb(above, Theme.Glow(currentAccent)),
                     Color.FromArgb(below, Theme.Glow(currentAccent))))
                 {
+                    glow.WrapMode = WrapMode.TileFlipXY; // the panel is higher than that while the lyrics open
                     e.Graphics.FillRectangle(glow, 0, 0, headerPanel.Width, headerPanel.Height);
                 }
                 if (fadeTimer.Enabled) DrawSongWave(e.Graphics);
                 DrawBadge(e.Graphics);
+                DrawLyrics(e.Graphics);
                 if (mini > 0f) DrawMiniProgress(e.Graphics);
             };
 
@@ -5857,7 +5887,7 @@ namespace SpotifyOverlay
             lblTrack.BackColor = Color.Transparent;
             lblTrack.Font = fontTrack;
             lblTrack.Location = new Point(72, 14);
-            lblTrack.Size = new Size(190, 22);
+            lblTrack.Size = new Size(169, 22);
             lblTrack.AutoEllipsis = true;
             lblTrack.Cursor = Cursors.SizeAll;
             lblTrack.MouseDown += DragWindow_MouseDown;
@@ -5869,15 +5899,27 @@ namespace SpotifyOverlay
             lblArtist.BackColor = Color.Transparent;
             lblArtist.Font = fontArtist;
             lblArtist.Location = new Point(72, 37);
-            lblArtist.Size = new Size(190, 18);
+            lblArtist.Size = new Size(169, 18);
             lblArtist.AutoEllipsis = true;
             lblArtist.Cursor = Cursors.SizeAll;
             lblArtist.MouseDown += DragWindow_MouseDown;
 
+            btnLyrics = new ModernButton();
+            btnLyrics.Glyph = "🎤";
+            btnLyrics.AccessibleName = Lang.T("Songtext", "Lyrics");
+            btnLyrics.Location = new Point(243, 16);
+            btnLyrics.Size = new Size(26, 32);
+            btnLyrics.CornerRadius = 9;
+            btnLyrics.ForeNormal = textMuted;
+            btnLyrics.ForeHover = textPrimary;
+            btnLyrics.IsActive = lyricsOn;
+            btnLyrics.Click += delegate { ToggleLyrics(); };
+            tip.SetToolTip(btnLyrics, Lang.T("Songtext ein / aus (von lrclib.net)", "Lyrics on / off (from lrclib.net)"));
+
             btnLike = new ModernButton();
             btnLike.Glyph = "♡";
-            btnLike.Location = new Point(264, 16);
-            btnLike.Size = new Size(28, 32);
+            btnLike.Location = new Point(270, 16);
+            btnLike.Size = new Size(26, 32);
             btnLike.CornerRadius = 9;
             btnLike.ForeNormal = textMuted;
             btnLike.Click += delegate { SetLiked(currentTrackUri, lblTrack.Text, !currentLiked); };
@@ -5885,8 +5927,8 @@ namespace SpotifyOverlay
 
             btnAdd = new ModernButton();
             btnAdd.Glyph = "+";
-            btnAdd.Location = new Point(293, 16);
-            btnAdd.Size = new Size(28, 32);
+            btnAdd.Location = new Point(297, 16);
+            btnAdd.Size = new Size(26, 32);
             btnAdd.CornerRadius = 9;
             btnAdd.ForeNormal = textMuted;
             btnAdd.ForeHover = textPrimary;
@@ -5899,8 +5941,8 @@ namespace SpotifyOverlay
 
             btnQueue = new ModernButton();
             btnQueue.Glyph = "☰";
-            btnQueue.Location = new Point(322, 16);
-            btnQueue.Size = new Size(28, 32);
+            btnQueue.Location = new Point(324, 16);
+            btnQueue.Size = new Size(26, 32);
             btnQueue.CornerRadius = 9;
             btnQueue.ForeNormal = textMuted;
             btnQueue.ForeHover = textPrimary;
@@ -5979,6 +6021,7 @@ namespace SpotifyOverlay
                     lastProgressUtc = DateTime.UtcNow;
                     SeekToAsync(targetMs);
                     ScheduleAppRepeat();
+                    FollowLyrics();
                 }
             };
 
@@ -6066,6 +6109,7 @@ namespace SpotifyOverlay
             headerPanel.Controls.Add(picArt);
             headerPanel.Controls.Add(lblTrack);
             headerPanel.Controls.Add(lblArtist);
+            headerPanel.Controls.Add(btnLyrics);
             headerPanel.Controls.Add(btnLike);
             headerPanel.Controls.Add(btnAdd);
             headerPanel.Controls.Add(btnQueue);
@@ -6537,7 +6581,10 @@ namespace SpotifyOverlay
                 int top = S(baseBounds[c].Y) - up + (c == trackList ? down : 0);
                 if (c.Top != top) c.Top = top;
             }
-            int height = S(baseBounds[trackList].Height) + up - down;
+            int lyrics = LyricsHeight;
+            drawerPanel.Height = S(baseBounds[drawerPanel].Height) - lyrics;
+            footerPanel.Top = S(baseBounds[footerPanel].Y) - lyrics;
+            int height = S(baseBounds[trackList].Height) + up - down - lyrics;
             if (trackList.Height != height) trackList.Height = height;
             if (filterWrap.Visible != filterOpen) filterWrap.Visible = filterOpen;
             LayoutDrawerHeader();
@@ -6571,6 +6618,7 @@ namespace SpotifyOverlay
             currentAccent = accent;
             currentAccentFg = GdiHelpers.ContrastingForeground(accent);
             borderOuter = GdiHelpers.Mix(bgMain, accent, 0.24f);
+            UpdateLyricsColor();
 
             Color hoverCol = GdiHelpers.ShiftLightness(accent, Theme.Light ? -0.05f : 0.06f);
             Color pressCol = GdiHelpers.ShiftLightness(accent, Theme.Light ? -0.09f : -0.07f);
@@ -6589,7 +6637,7 @@ namespace SpotifyOverlay
             }
 
             ModernButton[] activeButtons = new ModernButton[] {
-                btnExpand, btnShuffle, btnRepeat, btnAdd, btnQueue, btnAutoplay, tabPlaylists, tabLiked, tabRecent, tabSearch,
+                btnExpand, btnShuffle, btnRepeat, btnLyrics, btnAdd, btnQueue, btnAutoplay, tabPlaylists, tabLiked, tabRecent, tabSearch,
                 btnFindSongs, btnFindPlaylists, btnFilter, btnSort
             };
             for (int i = 0; i < activeButtons.Length; i++)
@@ -6629,6 +6677,470 @@ namespace SpotifyOverlay
             DrawCorners();
         }
 
+        // --- Lyrics ---
+        // Previous, current and next line below the buttons, in the small view too. The texts with their times come
+        // from lrclib.net, a free service without an account. It is asked only while the lyrics are switched on.
+        private const string LyricsUrl = "https://lrclib.net/api/";
+        private const int LYRICS_H = 90;      // room in the full view; the open drawer gives it up, so the window stays as high
+        private const int LYRICS_MINI_H = 76; // room in the small view
+        private const int LyricsLeadMs = 200; // the line starts to move a little early, so it is there in time
+        private bool lyricsOn = false;        // saved setting
+        private ModernButton btnLyrics;
+        private Font fontLyric;
+        private Font fontLyricSmall;
+        private float lyricsRoomTime = 0f;    // 0..1: the room in the full view is opening
+        private float lyricsFillTime = 0f;    // 0..1: the room in the small view, only for songs with lyrics
+        private bool lyricsFill = false;
+        private bool lyricsMoving = false;    // the room in the full view is changing
+        private bool? lyricsUp = null;        // without room below, the closed overlay grows upwards
+        private Color lyricsColor = Color.FromArgb(29, 185, 84);
+        private string lyricsUri = "";        // song that lyricsShown or the search belongs to
+        private LyricSet lyricsShown = null;  // null: not known yet
+        private bool lyricsLoading = false;
+        private DateTime lyricsRetryUtc = DateTime.MinValue;
+        private float lyricsAlpha = 1f;       // a new text fades in
+        private int lyricsLine = 0;
+        private float lyricsAt = 0f;          // line in the middle, with fractions while it moves
+        private float lyricsAtFrom = 0f;
+        private float lyricsAtTime = 1f;
+        private Timer lyricsTimer;            // moves things, runs only meanwhile
+        private Timer lyricsNextTimer;        // waits for the next line
+        private long lyricsLastTick = 0;
+        private readonly Dictionary<string, LyricSet> lyricsKnown = new Dictionary<string, LyricSet>();
+        private readonly Queue<string> lyricsOrder = new Queue<string>();
+
+        internal sealed class LyricSet
+        {
+            public readonly List<int> Times = new List<int>();
+            public readonly List<string> Lines = new List<string>();
+            public string Note = ""; // shown instead of the lines
+        }
+
+        private static float Smooth(float t) { return t * t * (3f - 2f * t); }
+        private int LyricsHeight { get { return (int)Math.Round(S(LYRICS_H) * Smooth(lyricsRoomTime)); } }
+        private int HeaderHeight { get { return S(H_COMPACT) + LyricsHeight; } }
+        private int MiniHeight { get { return S(MINI_H) + (int)Math.Round(S(LYRICS_MINI_H) * Smooth(lyricsFillTime)); } }
+
+        private void ToggleLyrics()
+        {
+            ShowFullView();
+            if (drawerMoving) { drawerOpen = isExpanded ? 1f : 0f; EndDrawerMove(); }
+            if (ghostTimer != null && ghostTimer.Enabled) HideGhost();
+            lyricsOn = !lyricsOn;
+            btnLyrics.IsActive = lyricsOn;
+            btnLyrics.Invalidate();
+            if (lyricsOn)
+            {
+                lyricsUri = "";
+                lyricsShown = null;
+                PollNowPlayingAsync();
+            }
+            else lyricsFill = false;
+            if (!lyricsMoving)
+            {
+                if (!isExpanded)
+                {
+                    // Off again: back to where it came from
+                    if (lyricsOn || lyricsUp == null) lyricsUp = Screen.FromControl(this).WorkingArea.Bottom - this.Bottom < S(LYRICS_H);
+                    // Room for the final size at once. The shape of the window hides it until it is needed.
+                    lyricsMoving = true;
+                    this.Height = S(H_COMPACT) + S(LYRICS_H);
+                    headerPanel.Height = this.Height;
+                }
+            }
+            lyricsMoving = true;
+            FollowLyrics();
+            MoveLyrics();
+        }
+
+        private void MoveLyrics()
+        {
+            if (lyricsTimer == null)
+            {
+                lyricsTimer = new Timer();
+                lyricsTimer.Interval = 10;
+                lyricsTimer.Tick += delegate
+                {
+                    long now = Stopwatch.GetTimestamp();
+                    float dt = this.Visible ? Math.Min(34f, (now - lyricsLastTick) * 1000f / Stopwatch.Frequency) : 5000f;
+                    lyricsLastTick = now;
+                    StepLyrics(dt);
+                };
+            }
+            if (lyricsTimer.Enabled) return;
+            lyricsLastTick = Stopwatch.GetTimestamp();
+            lyricsTimer.Start();
+        }
+
+        private static bool Approach(ref float value, bool up, float step)
+        {
+            float to = up ? 1f : 0f;
+            if (value == to) return false;
+            value = up ? Math.Min(1f, value + step) : Math.Max(0f, value - step);
+            return true;
+        }
+
+        private void StepLyrics(float dt)
+        {
+            if (lyricsMoving)
+            {
+                int before = LyricsHeight;
+                Approach(ref lyricsRoomTime, lyricsOn, dt / 340f);
+                bool done = lyricsRoomTime == (lyricsOn ? 1f : 0f);
+                if (isExpanded)
+                {
+                    headerPanel.SetBounds(0, drawerUp ? S(H_EXPANDED) - HeaderHeight : 0, S(W), HeaderHeight);
+                    if (!drawerUp) drawerPanel.Top = HeaderHeight;
+                    LayoutDrawer();
+                }
+                else if (lyricsUp == true) this.Top -= LyricsHeight - before;
+                if (done)
+                {
+                    lyricsMoving = false;
+                    SetDrawerRoom(isExpanded);
+                    SaveSettings();
+                }
+                ApplyRoundedRegion();
+                headerPanel.Invalidate(true);
+                if (isExpanded) drawerPanel.Invalidate(true);
+                this.Update();
+                if (done) UpdateArrow();
+            }
+
+            bool room = Approach(ref lyricsFillTime, lyricsFill, dt / 300f);
+            if (room && mini > 0f && !miniTimer.Enabled) SetMini(mini);
+
+            bool text = Approach(ref lyricsAlpha, true, dt / 260f);
+            if (Approach(ref lyricsAtTime, true, dt / 420f))
+            {
+                float back = 1f - lyricsAtTime;
+                lyricsAt = Lerp(lyricsAtFrom, lyricsLine, 1f - back * back * back);
+                text = true;
+            }
+            if (text) headerPanel.Invalidate(LyricsArea());
+            if (!lyricsMoving && !room && !text) lyricsTimer.Stop();
+        }
+
+        private Rectangle LyricsArea()
+        {
+            if (mini <= 0f) return new Rectangle(0, S(H_COMPACT), headerPanel.Width, headerPanel.Height - S(H_COMPACT));
+            RectangleF to = MiniRect();
+            return Rectangle.Ceiling(new RectangleF(to.X, to.Y + S(MINI_H) - 1, to.Width, to.Height - S(MINI_H) + 1));
+        }
+
+        // Called whenever song, position, playing or visibility change, and by its own timer for the next line
+        private void FollowLyrics()
+        {
+            if (lyricsNextTimer != null) lyricsNextTimer.Stop();
+            if (!lyricsOn) return;
+            if (lyricsUri != currentTrackUri)
+            {
+                lyricsUri = currentTrackUri;
+                lyricsShown = null;
+                lyricsLoading = false;
+                lyricsRetryUtc = DateTime.MinValue;
+                if (currentTrackUri == "") lyricsFill = false;
+                headerPanel.Invalidate(LyricsArea());
+            }
+            if (lyricsShown == null || lyricsShown.Lines.Count == 0 || !this.Visible) return;
+
+            int ms = lastProgressMs + (isPlaying ? (int)(DateTime.UtcNow - lastProgressUtc).TotalMilliseconds : 0) + LyricsLeadMs;
+            List<int> times = lyricsShown.Times;
+            int line = times.BinarySearch(ms);
+            if (line < 0) line = Math.Max(0, ~line - 1);
+            while (line + 1 < times.Count && times[line + 1] <= ms) line++;
+            // Spotify's position can be a little behind the own clock: do not go back for that
+            if (line == lyricsLine - 1 && times[lyricsLine] - ms < 700) line = lyricsLine;
+            if (line != lyricsLine)
+            {
+                bool next = Math.Abs(line - lyricsLine) == 1;
+                lyricsAtFrom = next ? lyricsAt : line + (line > lyricsLine ? -1f : 1f);
+                lyricsLine = line;
+                lyricsAt = lyricsAtFrom;
+                lyricsAtTime = 0f;
+                MoveLyrics();
+            }
+            if (!isPlaying || line + 1 >= times.Count) return;
+            if (lyricsNextTimer == null)
+            {
+                lyricsNextTimer = new Timer();
+                lyricsNextTimer.Tick += delegate { FollowLyrics(); };
+            }
+            lyricsNextTimer.Interval = Math.Max(10, Math.Min(60000, times[line + 1] - ms));
+            lyricsNextTimer.Start();
+        }
+
+        // UI thread, after every poll
+        private void LyricsForSong(string uri, string title, string artist, string album, int durationMs)
+        {
+            if (!lyricsOn) return;
+            FollowLyrics();
+            if (lyricsShown != null || lyricsLoading || DateTime.UtcNow < lyricsRetryUtc || string.IsNullOrEmpty(uri)) return;
+            LyricSet known;
+            if (lyricsKnown.TryGetValue(uri, out known)) { ShowLyrics(known); return; }
+            if (!uri.StartsWith("spotify:track:", StringComparison.Ordinal) || string.IsNullOrEmpty(title) || string.IsNullOrEmpty(artist))
+            {
+                LyricSet none = new LyricSet();
+                none.Note = NoLyricsText;
+                ShowLyrics(none);
+                return;
+            }
+            lyricsLoading = true;
+            Task.Run(delegate
+            {
+                System.Threading.Thread.Sleep(350); // several quick skips ask only for the last song
+                if (uri != currentTrackUri) { SafeUi(delegate { if (uri == lyricsUri) lyricsLoading = false; }); return; }
+                LyricSet found = null;
+                int wait = 20;
+                try { found = FindLyrics(title, artist, album, durationMs); }
+                catch (Exception ex)
+                {
+                    WebException wex = ex as WebException;
+                    HttpWebResponse resp = wex != null ? wex.Response as HttpWebResponse : null;
+                    if (resp != null)
+                    {
+                        if ((int)resp.StatusCode == 429 && (!int.TryParse(resp.Headers["Retry-After"], out wait) || wait < 20)) wait = 60;
+                        resp.Close();
+                    }
+                    DebugLog("Lyrics: " + ex.Message);
+                }
+                SafeUi(delegate
+                {
+                    if (found != null && !lyricsKnown.ContainsKey(uri))
+                    {
+                        lyricsKnown[uri] = found;
+                        lyricsOrder.Enqueue(uri);
+                        if (lyricsOrder.Count > 12) lyricsKnown.Remove(lyricsOrder.Dequeue());
+                    }
+                    if (uri != lyricsUri || !lyricsOn) return;
+                    lyricsLoading = false;
+                    if (found != null) ShowLyrics(found);
+                    else
+                    {
+                        lyricsRetryUtc = DateTime.UtcNow.AddSeconds(wait);
+                        lyricsFill = false;
+                        MoveLyrics();
+                    }
+                });
+            });
+        }
+
+        private static string NoLyricsText { get { return Lang.T("Kein Songtext gefunden", "No lyrics found"); } }
+
+        private void ShowLyrics(LyricSet set)
+        {
+            lyricsShown = set;
+            lyricsFill = set.Lines.Count > 0;
+            lyricsAlpha = 0f;
+            lyricsLine = 0;
+            lyricsAt = 0f;
+            lyricsAtTime = 1f;
+            FollowLyrics();
+            lyricsAt = lyricsLine; // starts at the right line instead of running there
+            lyricsAtTime = 1f;
+            MoveLyrics();
+        }
+
+        // Worker thread
+        private LyricSet FindLyrics(string title, string artist, string album, int durationMs)
+        {
+            int seconds = (int)Math.Round(durationMs / 1000.0);
+            Dictionary<string, object> hit = AskLyrics("get?artist_name=" + Uri.EscapeDataString(artist) + "&track_name=" + Uri.EscapeDataString(title)
+                + (string.IsNullOrEmpty(album) ? "" : "&album_name=" + Uri.EscapeDataString(album)) + "&duration=" + seconds) as Dictionary<string, object>;
+            LyricSet set = ReadLyrics(hit);
+            if (set != null) return set;
+
+            // Other spelling: "Song - Remastered 2011", "Song (feat. X)"
+            string plain = Regex.Replace(title, @"\s+-\s.*$|\s*[\(\[](feat|ft|with|remaster)[^\)\]]*[\)\]]", "", RegexOptions.IgnoreCase).Trim();
+            IList all = AskLyrics("search?track_name=" + Uri.EscapeDataString(plain == "" ? title : plain) + "&artist_name=" + Uri.EscapeDataString(artist)) as IList;
+            double best = 3.01; // another version of the song would have other times
+            if (all != null)
+            {
+                foreach (object o in all)
+                {
+                    Dictionary<string, object> d = o as Dictionary<string, object>;
+                    if (d == null || !d.ContainsKey("duration") || d["duration"] == null) continue;
+                    double off = Math.Abs(Convert.ToDouble(d["duration"], System.Globalization.CultureInfo.InvariantCulture) - durationMs / 1000.0);
+                    if (off >= best) continue;
+                    LyricSet candidate = ReadLyrics(d);
+                    if (candidate == null) continue;
+                    set = candidate;
+                    best = off;
+                }
+            }
+            if (set != null) return set;
+            set = new LyricSet();
+            set.Note = NoLyricsText;
+            return set;
+        }
+
+        // null: nothing there
+        private static object AskLyrics(string query)
+        {
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(LyricsUrl + query);
+            req.UserAgent = "SpotifyLite/" + AppVersion + " (https://github.com/stef-wef/Spotify-Lite)"; // the service asks for it
+            req.Timeout = req.ReadWriteTimeout = 8000;
+            req.AutomaticDecompression = DecompressionMethods.GZip;
+            try
+            {
+                using (WebResponse resp = req.GetResponse())
+                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    return NewSerializer().DeserializeObject(sr.ReadToEnd());
+            }
+            catch (WebException wex)
+            {
+                HttpWebResponse resp = wex.Response as HttpWebResponse;
+                if (resp == null || resp.StatusCode != HttpStatusCode.NotFound) throw;
+                resp.Close();
+                return null;
+            }
+        }
+
+        private LyricSet ReadLyrics(Dictionary<string, object> d)
+        {
+            if (d == null) return null;
+            if (d.ContainsKey("instrumental") && d["instrumental"] is bool && (bool)d["instrumental"])
+            {
+                LyricSet quiet = new LyricSet();
+                quiet.Note = Lang.T("Instrumental, ohne Gesang", "Instrumental, no vocals");
+                return quiet;
+            }
+            LyricSet set = ParseLyrics(SafeStr(d, "syncedLyrics"));
+            return set.Lines.Count > 0 ? set : null;
+        }
+
+        // Lines like "[01:23.45]text", also with several times. A pause becomes a note symbol.
+        internal static LyricSet ParseLyrics(string text)
+        {
+            List<KeyValuePair<int, string>> found = new List<KeyValuePair<int, string>>();
+            int offset = 0;
+            foreach (string raw in (text ?? "").Split('\n'))
+            {
+                Match shift = Regex.Match(raw, @"^\s*\[offset:\s*([+-]?\d{1,6})\s*\]", RegexOptions.IgnoreCase);
+                if (shift.Success) { offset = int.Parse(shift.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture); continue; }
+                Match m = Regex.Match(raw, @"^\s*((?:\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]\s*)+)(.*)$");
+                if (!m.Success) continue;
+                string line = Regex.Replace(m.Groups[2].Value, @"<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>", " ");
+                line = Regex.Replace(line, @"\uD83C[\uDC00-\uDFFF]|[\uD83D\uD83E].|[\uFE0F\u200D]", ""); // emoji would be empty boxes here
+                line = Regex.Replace(line, @"\s+", " ").Trim();
+                if (line.Length > 300) line = line.Substring(0, 300);
+                foreach (Match t in Regex.Matches(m.Groups[1].Value, @"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]"))
+                {
+                    int ms = (int.Parse(t.Groups[1].Value) * 60 + int.Parse(t.Groups[2].Value)) * 1000;
+                    if (t.Groups[3].Success) ms += int.Parse(t.Groups[3].Value.PadRight(3, '0'));
+                    int at = found.Count;
+                    while (at > 0 && found[at - 1].Key > ms) at--;
+                    found.Insert(at, new KeyValuePair<int, string>(ms, line));
+                }
+            }
+            LyricSet set = new LyricSet();
+            bool words = false;
+            foreach (KeyValuePair<int, string> p in found)
+            {
+                string line = p.Value == "" ? "♪" : p.Value;
+                if (line != "♪") words = true;
+                else if (set.Lines.Count > 0 && set.Lines[set.Lines.Count - 1] == "♪") continue;
+                set.Times.Add(Math.Max(0, p.Key - offset));
+                set.Lines.Add(line);
+            }
+            if (!words) return new LyricSet();
+            if (set.Times[0] > 1500 && set.Lines[0] != "♪")
+            {
+                set.Times.Insert(0, 0);
+                set.Lines.Insert(0, "♪");
+            }
+            return set;
+        }
+
+        // The accent color, darker or lighter where the glow of the header would make it hard to read
+        private void UpdateLyricsColor()
+        {
+            double behind = Theme.ContrastToWhite(GdiHelpers.Mix(bgMain, Theme.Glow(currentAccent), (Theme.Light ? LightGlow : 46) / 255f));
+            Color c = currentAccent;
+            for (int i = 0; i < 60; i++)
+            {
+                double own = Theme.ContrastToWhite(c);
+                if ((Theme.Light ? own / behind : behind / own) >= 4.6) break;
+                c = GdiHelpers.ShiftLightness(c, Theme.Light ? -0.012f : 0.012f);
+            }
+            lyricsColor = c;
+        }
+
+        private void DrawLyrics(Graphics g)
+        {
+            float full = Math.Max(0f, lyricsRoomTime * 2f - 1f) * Math.Max(0f, 1f - mini * 3f);
+            if (full > 0f)
+            {
+                using (Pen p = new Pen(GdiHelpers.Fade(textPrimary, full * 0.10f), 1f)) g.DrawLine(p, S(14), S(H_COMPACT), S(W - 14), S(H_COMPACT));
+                DrawLyricLines(g, S(16), S(H_COMPACT), S(W - 32), new float[] { 17f, 45f, 73f }, full, 1f, 1f);
+            }
+            float small = lyricsFillTime * lyricsFillTime * Math.Max(0f, mini * 2f - 1f);
+            if (small > 0f)
+            {
+                RectangleF to = MiniRect();
+                DrawLyricLines(g, to.X + S(12), to.Y + S(MINI_H), S(MINI_W - 24), new float[] { 11f, 36f, 61f }, small, 0.76f, 0.91f);
+            }
+        }
+
+        // rows: middle of the previous, the current and the next line
+        private void DrawLyricLines(Graphics g, float x, float top, float width, float[] rows, float alpha, float big, float small)
+        {
+            if (lyricsShown == null || lyricsUri != currentTrackUri) return;
+            float u = GdiHelpers.UiScale;
+            alpha *= lyricsAlpha;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.AntiAlias; // the letters change their size, a grid would make them tremble
+            if (lyricsShown.Lines.Count == 0)
+            {
+                DrawLyric(g, lyricsShown.Note, fontLyricSmall, GdiHelpers.Fade(textMuted, alpha), x, top + rows[1] * u, width, small, 1);
+                return;
+            }
+            for (int i = Math.Max(0, (int)Math.Floor(lyricsAt) - 1); i < lyricsShown.Lines.Count && i <= lyricsAt + 2f; i++)
+            {
+                float d = i - lyricsAt, away = Math.Abs(d);
+                if (away >= 1.6f) continue;
+                float y = d < 0f ? Lerp(rows[1], rows[0], Math.Min(1f, away)) : Lerp(rows[1], rows[2], Math.Min(1f, away));
+                if (away > 1f) y += (d < 0f ? -1f : 1f) * (away - 1f) * 16f;
+                float near = Math.Max(0f, 1f - away), far = away > 1f ? 1f - (away - 1f) / 0.6f : 1f - near;
+                string line = lyricsShown.Lines[i];
+                if (near <= 0f)
+                {
+                    DrawLyric(g, line, fontLyricSmall, GdiHelpers.Fade(textMuted, alpha * far), x, top + y * u, width, small, 1);
+                    continue;
+                }
+                // Between small and big both looks have the same width and pass into each other
+                float need = MeasureLyric(g, line, fontLyric), wide = need * big, slim = MeasureLyric(g, line, fontLyricSmall) * small;
+                bool two = wide * 0.76f > width;
+                float full = big * (two ? 0.68f : Math.Min(1f, width / wide * 0.995f));
+                float at = two ? 0f : Lerp(slim, need * full, near);
+                float fade = Math.Max(0f, Math.Min(1f, two ? near * 2.2f - 1.1f : near * 2f - 0.5f)), old = two ? Math.Max(0f, 1f - near * 1.8f) : 1f - fade;
+                if (old > 0f) DrawLyric(g, line, fontLyricSmall, GdiHelpers.Fade(GdiHelpers.Mix(textMuted, lyricsColor, near), alpha * old), x, top + y * u, width, two ? small : small * at / slim, 1);
+                if (fade > 0f) DrawLyric(g, line, fontLyric, GdiHelpers.Fade(lyricsColor, alpha * fade), x, top + y * u, width, two ? full : at / need, two ? 2 : 1);
+            }
+        }
+
+        private static float MeasureLyric(Graphics g, string text, Font font)
+        {
+            return Math.Max(1f, g.MeasureString(text, font, PointF.Empty, StringFormat.GenericTypographic).Width);
+        }
+
+        private static void DrawLyric(Graphics g, string text, Font font, Color color, float x, float middle, float width, float scale, int rows)
+        {
+            if (color.A == 0) return;
+            using (StringFormat f = new StringFormat(StringFormat.GenericTypographic))
+            using (SolidBrush br = new SolidBrush(color))
+            {
+                f.FormatFlags = rows == 1 ? StringFormatFlags.NoWrap : StringFormatFlags.LineLimit;
+                f.LineAlignment = StringAlignment.Center;
+                f.Trimming = rows == 1 ? StringTrimming.EllipsisCharacter : StringTrimming.EllipsisWord;
+                GraphicsState before = g.Save();
+                g.TranslateTransform(x, middle);
+                g.ScaleTransform(scale, scale);
+                float height = font.GetHeight(g) * (rows + 0.35f);
+                g.DrawString(text, font, br, new RectangleF(0f, -height / 2f, width / scale + 1f, height), f);
+                g.Restore(before);
+            }
+        }
         // --- Song change: colors and cover fade over while a wave of light runs out from the cover ---
         private const int SongFadeMs = 900;
         private readonly Timer fadeTimer = new Timer(); // runs only during the transition
@@ -7214,8 +7726,8 @@ namespace SpotifyOverlay
             Rectangle wa = Screen.FromControl(this).WorkingArea;
             int top = this.Top + headerPanel.Top;
             int above = top - wa.Top;
-            int below = wa.Bottom - top - S(H_COMPACT);
-            int need = S(H_EXPANDED) - S(H_COMPACT);
+            int below = wa.Bottom - top - HeaderHeight;
+            int need = S(H_EXPANDED) - HeaderHeight;
             return below < need && above > below;
         }
 
@@ -7224,8 +7736,8 @@ namespace SpotifyOverlay
         {
             Rectangle wa = Screen.FromControl(this).WorkingArea;
             int top = this.Top + headerPanel.Top;
-            int need = S(H_EXPANDED) - S(H_COMPACT);
-            int to = drawerUp ? Math.Max(top, wa.Top + need) : Math.Min(top, wa.Bottom - S(H_COMPACT) - need);
+            int need = S(H_EXPANDED) - HeaderHeight;
+            int to = drawerUp ? Math.Max(top, wa.Top + need) : Math.Min(top, wa.Bottom - HeaderHeight - need);
             if (to != top) this.Top += to - top;
         }
 
@@ -7241,12 +7753,13 @@ namespace SpotifyOverlay
         // Window with or without room for the drawer; the header keeps its place on the screen
         private void SetDrawerRoom(bool open)
         {
-            int more = S(H_EXPANDED) - S(H_COMPACT);
+            int more = S(H_EXPANDED) - HeaderHeight;
             int headerY = this.Top + headerPanel.Top;
             int shift = open && drawerUp ? more : 0;
-            headerPanel.Top = shift;
-            drawerPanel.Top = open && drawerUp ? 0 : S(H_COMPACT);
-            this.SetBounds(this.Left, headerY - shift, S(W), S(open ? H_EXPANDED : H_COMPACT));
+            headerPanel.SetBounds(0, shift, S(W), HeaderHeight);
+            LayoutDrawer();
+            drawerPanel.Top = open && drawerUp ? 0 : HeaderHeight;
+            this.SetBounds(this.Left, headerY - shift, S(W), open ? S(H_EXPANDED) : HeaderHeight);
         }
 
         // Moves to the state in isExpanded, also from halfway back. While it moves, the window itself is only as
@@ -7334,7 +7847,7 @@ namespace SpotifyOverlay
         private Point GhostPlace()
         {
             int headerY = this.Top + headerPanel.Top;
-            return new Point(this.Left, drawerUp ? headerY - drawerPanel.Height : headerY + S(H_COMPACT));
+            return new Point(this.Left, drawerUp ? headerY - drawerPanel.Height : headerY + HeaderHeight);
         }
 
         private void RedrawNow()
@@ -7434,6 +7947,7 @@ namespace SpotifyOverlay
         private void ToggleDrawer()
         {
             ShowFullView();
+            if (lyricsMoving) StepLyrics(5000f);
             isExpanded = !isExpanded;
             MoveDrawer();
             if (!isExpanded && activeTab == "pick") RestoreViewBeforePicker();
@@ -8504,6 +9018,7 @@ namespace SpotifyOverlay
             btnPlay.Invalidate();
             if (isExpanded) MarkRunning(playing);
             UpdateMediaKeys();
+            FollowLyrics();
         }
 
         private void ShowClickedSong(MediaItem item)
@@ -9498,6 +10013,7 @@ namespace SpotifyOverlay
                             btnPlay.Glyph = "▶";
                             btnPlay.Invalidate();
                             MarkRunning(false);
+                            FollowLyrics();
                         });
                         CheckBackendLogForAudioErrors(false);
                         return;
@@ -9566,6 +10082,9 @@ namespace SpotifyOverlay
                     string uri = SafeStr(item, "uri");
                     string title = SafeStr(item, "name");
                     string artist = GetArtistsString(item);
+                    string firstArtist = "";
+                    IList artists = item.ContainsKey("artists") ? item["artists"] as IList : null;
+                    if (artists != null && artists.Count > 0) firstArtist = SafeStr(artists[0] as Dictionary<string, object>, "name");
                     int durMs = item.ContainsKey("duration_ms") && item["duration_ms"] != null ? Convert.ToInt32(item["duration_ms"]) : 1;
 
                     // Rapid-skip watchdog: detect tracks auto-skipping every few seconds with ~0 progress
@@ -9722,6 +10241,7 @@ namespace SpotifyOverlay
 
                         float pct = durMs > 0 ? Math.Min(1f, Math.Max(0f, (float)progMs / durMs)) : 0f;
                         SetProgress(pct);
+                        LyricsForSong(uri, title, firstArtist, SafeStr(album, "name"), durMs);
 
                         if (loadedArt != null)
                         {
@@ -11616,7 +12136,7 @@ namespace SpotifyOverlay
         // 0 = none, otherwise 1 + (1 for the left side) + (2 for the top)
         private int CornerAt(Point p)
         {
-            if (!this.Visible || mini != 0f || miniTo != 0f || drawerMoving) return 0;
+            if (!this.Visible || mini != 0f || miniTo != 0f || drawerMoving || lyricsMoving) return 0;
             Rectangle r = this.Bounds;
             int zone = S(14);
             if (!r.Contains(p)) return 0;
@@ -11757,7 +12277,7 @@ namespace SpotifyOverlay
         private void ResizeTo(Point p)
         {
             // How far the mouse went along the diagonal of the window
-            float w = W, h = isExpanded ? H_EXPANDED : H_COMPACT;
+            float w = W, h = isExpanded ? H_EXPANDED : H_COMPACT + (lyricsOn ? LYRICS_H : 0);
             float dx = resizeLeft ? resizeFrom.X - p.X : p.X - resizeFrom.X;
             float dy = resizeTop ? resizeFrom.Y - p.Y : p.Y - resizeFrom.Y;
             float sys = GdiHelpers.SystemScale;
@@ -11808,7 +12328,7 @@ namespace SpotifyOverlay
 
         private Font[] CurrentFonts()
         {
-            return new Font[] { fontTrack, fontArtist, fontTime, fontSearch, fontPlaceholder, fontTab, fontBtnSmall, fontBtnBold, fontDrawerInfo, fontFooter, fontBadge };
+            return new Font[] { fontTrack, fontArtist, fontTime, fontSearch, fontPlaceholder, fontTab, fontBtnSmall, fontBtnBold, fontDrawerInfo, fontFooter, fontBadge, fontLyric, fontLyricSmall };
         }
 
         private void CreateFonts()
@@ -11825,6 +12345,8 @@ namespace SpotifyOverlay
             fontBtnBold = GdiHelpers.MakeFont(Typeface.Strong, 8.5f, FontStyle.Bold);
             fontDrawerInfo = GdiHelpers.MakeFont(Typeface.Strong, 8.4f, FontStyle.Regular);
             fontFooter = GdiHelpers.MakeFont(Typeface.Text, 8.0f, FontStyle.Regular);
+            fontLyric = GdiHelpers.MakeFont(Typeface.Strong, 15f, FontStyle.Bold);
+            fontLyricSmall = GdiHelpers.MakeFont(Typeface.Text, 9.4f, FontStyle.Regular);
         }
 
         // The controls are built at normal size; their bounds then serve as the template for every size.
@@ -11844,6 +12366,7 @@ namespace SpotifyOverlay
             if (ghostTimer != null && ghostTimer.Enabled) HideGhost();
             ShowFullView();
             if (drawerMoving) { drawerOpen = isExpanded ? 1f : 0f; EndDrawerMove(); }
+            if (lyricsMoving) StepLyrics(5000f);
             Font[] old = CurrentFonts();
             GdiHelpers.UiScale = scale;
             CreateFonts();
@@ -14016,6 +14539,7 @@ namespace SpotifyOverlay
             SetProgress(0f);
 
             isPlaying = false; // otherwise the progress bar runs on
+            FollowLyrics();
             mediaTitle = "";
             mediaArtist = "";
             btnPlay.Glyph = "▶";
@@ -14959,6 +15483,10 @@ namespace SpotifyOverlay
                 if (fontTrack != null) fontTrack.Dispose();
                 if (fontArtist != null) fontArtist.Dispose();
             if (fontBadge != null) fontBadge.Dispose();
+            if (fontLyric != null) fontLyric.Dispose();
+            if (fontLyricSmall != null) fontLyricSmall.Dispose();
+            if (lyricsTimer != null) lyricsTimer.Dispose();
+            if (lyricsNextTimer != null) lyricsNextTimer.Dispose();
                 if (fontTime != null) fontTime.Dispose();
                 if (fontSearch != null) fontSearch.Dispose();
                 if (fontPlaceholder != null) fontPlaceholder.Dispose();
