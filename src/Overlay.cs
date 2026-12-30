@@ -41,7 +41,7 @@ namespace SpotifyOverlay
         static int Main(string[] args)
         {
             int rate;
-            if (args != null && args.Length == 2 && args[0] == Equalizer.MeasureSwitch && int.TryParse(args[1], out rate)) return Equalizer.MeasureAlone(rate);
+            if (args != null && args.Length == 3 && args[0] == Equalizer.MeasureSwitch && int.TryParse(args[1], out rate)) return Equalizer.MeasureAlone(rate, args[2]);
             try
             {
                 // .NET notes in this file which methods the start needs and compiles them on a second core the next time
@@ -12643,6 +12643,7 @@ namespace SpotifyOverlay
         // First line on or off, second line the current sound, then the own profiles
         private void LoadEqualizer()
         {
+            Equalizer.Told = delegate(string text) { DebugLog("Equalizer: " + text); };
             try
             {
                 if (!File.Exists(EqualizerPath)) return;
@@ -12675,10 +12676,10 @@ namespace SpotifyOverlay
         // Also from the timer: the player may have changed
         private void UpdateEqualizer()
         {
-            string process = VolumeProcess;
-            if (process != EngineProcess) process = null; // the Spotify app: has its own equalizer and must never be left turned down
-            if (equalizerOn && process != null) Equalizer.SetSound(equalizerNow);
-            Equalizer.Run(equalizerOn ? process : null);
+            // Always the own player, never the Spotify app, which has its own equalizer. Whether music plays elsewhere does not
+            // matter: that is only known seconds later, and until then the music of the own player would sound without it.
+            if (equalizerOn) Equalizer.SetSound(equalizerNow);
+            Equalizer.Run(equalizerOn ? EngineProcess : null);
         }
 
         private string EqualizerState()
@@ -16025,7 +16026,20 @@ namespace SpotifyOverlay
         private static volatile Status status = Status.Off;
         private static volatile string problem = "";
         private static volatile int gaps = 0;
-        private static int workingSince = 0; // thread of the sound only
+        private static int workingSince = 0, failures = 0; // thread of the sound only
+        public static volatile Action<string> Told = null; // for the error log
+        private static string lastTold = "";
+        private static int lastToldAt = 0;
+
+        // The same thing at most once a minute
+        private static void Tell(string text)
+        {
+            Action<string> told = Told;
+            if (told == null || (text == lastTold && Environment.TickCount - lastToldAt < 60000)) return;
+            lastTold = text;
+            lastToldAt = Environment.TickCount;
+            told(text);
+        }
 
         public static Status State { get { return status; } }
         public static string Problem { get { return problem; } }
@@ -16094,8 +16108,10 @@ namespace SpotifyOverlay
                 {
                     problem = ex.Message;
                     bool worked = status == Status.Working && Environment.TickCount - workingSince > 3000; // Windows took something away for a moment: again at once
-                    status = worked ? Status.Waiting : Status.Failed;
-                    pause = worked ? 200 : 3000;
+                    failures = worked ? 1 : failures + 1;
+                    status = failures < 3 ? Status.Waiting : Status.Failed; // a headset that is just being connected needs a moment
+                    pause = failures == 1 ? 200 : failures == 2 ? 800 : 3000;
+                    Tell(ex.Message);
                 }
                 finally { AudioMixerHelper.SetDuck(null); }
                 if (pause > 0) wake.WaitOne(pause);
@@ -16107,10 +16123,12 @@ namespace SpotifyOverlay
         {
             const int IdleAfter = 3, SleepAfter = 30; // seconds of silence until the output stops and until everything stops
             int pid;
-            ISimpleAudioVolume session = AudioMixerHelper.FindSession(name, out pid);
+            string device, id;
+            ISimpleAudioVolume session = AudioMixerHelper.FindSession(name, out pid, out device, out id);
             if (session == null) { status = Status.Waiting; return UntilNext; }
 
             IClient input = null, output = null;
+            bool ducked = false;
             IntPtr task = IntPtr.Zero;
             using (System.Threading.AutoResetEvent ready = new System.Threading.AutoResetEvent(false))
             {
@@ -16120,11 +16138,10 @@ namespace SpotifyOverlay
                     IMeter meter = (IMeter)session;
                     float peak;
                     if (meter.GetPeakValue(out peak) < 0) return 500;
-                    if (peak == 0f) { if (status != Status.Failed) status = Status.Waiting; return UntilNext; }
+                    if (peak < 1e-6f) { if (status != Status.Failed) status = Status.Waiting; return UntilNext; }
 
-                    string device;
                     int rate, channels;
-                    output = OpenOutput(out device, out rate, out channels);
+                    output = OpenOutput(device, out rate, out channels); // where the player plays, which need not be the standard device
                     float[] through = Measure(device, rate, channels);
 
                     Check(output.Initialize(0, AutoConvert, 3000000, 0, Format(rate), IntPtr.Zero));
@@ -16139,16 +16156,18 @@ namespace SpotifyOverlay
                     uint index = 0;
                     task = AvSetMmThreadCharacteristics("Pro Audio", ref index);
 
-                    int cushion = rate / 25; // 40 ms of music are always in stock
+                    int cushion = rate * 6 / 100; // 60 ms of music are always in stock; with 40 ms there were short breaks while the computer was busy
                     float[] sound = new float[rate]; // half a second
                     Filter filter = new Filter(rate);
                     WriteSilence(render, cushion);
                     Check(input.Start());
                     Check(output.Start());
                     AudioMixerHelper.SetDuck(name);
+                    ducked = true;
                     workingSince = Environment.TickCount;
                     status = Status.Working;
                     problem = "";
+                    failures = 0;
 
                     int discard = rate / 12; // the sound before the player was turned down
                     float fade = 0f;
@@ -16231,14 +16250,17 @@ namespace SpotifyOverlay
                         if (now - lastCheck > 1000)
                         {
                             lastCheck = now;
-                            if (DefaultDevice() != device) return 0;
                             int state;
                             if (((ISessionState)session).GetState(out state) < 0 || state == 2) return 0;
-                            // After a restart the player has a new session
-                            int samePid;
-                            ISimpleAudioVolume current = AudioMixerHelper.FindSession(name, out samePid);
-                            if (current != null) Marshal.ReleaseComObject(current);
-                            if (current != null && samePid != pid) return 0;
+                            if (state == 1) continue;
+                            // Silent here: after a restart or on another device the player has a new session
+                            int newPid;
+                            string newDevice, newId;
+                            ISimpleAudioVolume current = AudioMixerHelper.FindSession(name, out newPid, out newDevice, out newId);
+                            if (current == null) continue;
+                            bool moved = newId != id && ((ISessionState)current).GetState(out state) >= 0 && state == 1;
+                            Marshal.ReleaseComObject(current);
+                            if (moved) { Tell(newDevice != device ? "the player plays on another device" : "the player has a new output"); return 0; }
                         }
                     }
                 }
@@ -16247,6 +16269,7 @@ namespace SpotifyOverlay
                     if (output != null) { output.Stop(); Marshal.ReleaseComObject(output); }
                     if (input != null) { input.Stop(); Marshal.ReleaseComObject(input); }
                     if (task != IntPtr.Zero) AvRevertMmThreadCharacteristics(task);
+                    if (ducked) AudioMixerHelper.Restore(session); // this one, also when the player plays elsewhere by now
                     Marshal.ReleaseComObject(session);
                 }
             }
@@ -16454,7 +16477,7 @@ namespace SpotifyOverlay
         private static float[] Measure(string device, int rate, int channels)
         {
             string key = device + "|" + rate + "|" + channels;
-            if (measured != key) { measuredThrough = MeasureOutside(rate); measured = key; }
+            if (measured != key) { measuredThrough = MeasureOutside(rate, device); measured = key; }
             return measuredThrough;
         }
 
@@ -16463,9 +16486,9 @@ namespace SpotifyOverlay
         public const string MeasureSwitch = "--measure-output";
         private const int MeasureScale = 4000; // both sides fit into the exit code
 
-        private static float[] MeasureOutside(int rate)
+        private static float[] MeasureOutside(int rate, string device)
         {
-            ProcessStartInfo info = new ProcessStartInfo(Application.ExecutablePath, MeasureSwitch + " " + rate);
+            ProcessStartInfo info = new ProcessStartInfo(Application.ExecutablePath, MeasureSwitch + " " + rate + " \"" + device + "\"");
             info.UseShellExecute = false;
             info.CreateNoWindow = true;
             using (Process p = Process.Start(info))
@@ -16484,14 +16507,14 @@ namespace SpotifyOverlay
         }
 
         // In the second program. 0: it did not work
-        public static int MeasureAlone(int rate)
+        public static int MeasureAlone(int rate, string device)
         {
             int code = 0;
             System.Threading.Thread t = new System.Threading.Thread(delegate()
             {
                 try
                 {
-                    float[] through = Measure(rate);
+                    float[] through = MeasureHere(rate, device);
                     code = (int)Math.Round(through[0] * MeasureScale) << 16 | (int)Math.Round(through[1] * MeasureScale);
                 }
                 catch { }
@@ -16502,15 +16525,14 @@ namespace SpotifyOverlay
             return t.Join(5000) ? code : 0;
         }
 
-        private static float[] Measure(int rate)
+        private static float[] MeasureHere(int rate, string device)
         {
             const double loud = 1e-4;
-            string device;
             int same, channels;
             IClient tone = null, ear = null;
             try
             {
-                tone = OpenOutput(out device, out same, out channels);
+                tone = OpenOutput(device, out same, out channels);
                 Guid own = new Guid("5d1c5e0e-9a55-4c0f-8f0e-3b1f6f3f1a77"); // a session of its own, so that nobody has turned it down
                 IntPtr id = Marshal.AllocHGlobal(16);
                 try
@@ -16612,28 +16634,12 @@ namespace SpotifyOverlay
             return o;
         }
 
-        private static string DefaultDevice()
+        private static IClient OpenOutput(string device, out int rate, out int channels)
         {
             IDevice d;
             IDevices all = (IDevices)new DeviceEnumerator();
-            try
-            {
-                if (all.GetDefaultAudioEndpoint(0, 1, out d) < 0) return "";
-                string id;
-                d.GetId(out id);
-                Marshal.ReleaseComObject(d);
-                return id;
-            }
+            try { Check(all.GetDevice(device, out d)); }
             finally { Marshal.ReleaseComObject(all); }
-        }
-
-        private static IClient OpenOutput(out string device, out int rate, out int channels)
-        {
-            IDevice d;
-            IDevices all = (IDevices)new DeviceEnumerator();
-            Check(all.GetDefaultAudioEndpoint(0, 1, out d));
-            Marshal.ReleaseComObject(all);
-            Check(d.GetId(out device));
             Guid id = typeof(IClient).GUID;
             object o;
             Check(d.Activate(ref id, 23, IntPtr.Zero, out o));
@@ -16693,15 +16699,14 @@ namespace SpotifyOverlay
         private interface IDevices
         {
             int NotImpl1();
-            [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IDevice device);
+            int NotImpl2();
+            [PreserveSig] int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id, out IDevice device);
         }
 
         [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         private interface IDevice
         {
             [PreserveSig] int Activate(ref Guid iid, int context, IntPtr parameters, [MarshalAs(UnmanagedType.IUnknown)] out object o);
-            int NotImpl1();
-            [PreserveSig] int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
         }
 
         [ComImport, Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -16794,23 +16799,35 @@ namespace SpotifyOverlay
         {
             ISimpleAudioVolume vol = GetVolumeObject(processName);
             if (vol == null) return;
+            Put(vol, Part(processName));
+            Marshal.ReleaseComObject(vol);
+        }
+
+        // Full volume again for exactly this session
+        public static void Restore(ISimpleAudioVolume session)
+        {
+            lock (applyLock) { Put(session, 1f); }
+        }
+
+        private static void Put(ISimpleAudioVolume vol, float part)
+        {
             try
             {
                 float level;
                 if (vol.GetMasterVolume(out level) < 0) return;
                 Guid g = Guid.Empty;
-                vol.SetMasterVolume(Part(processName) * Real(level), ref g);
+                vol.SetMasterVolume(part * Real(level), ref g);
             }
             catch { }
-            finally { Marshal.ReleaseComObject(vol); }
         }
 
         private static float Part(string processName) { return string.Equals(ducked, processName, StringComparison.OrdinalIgnoreCase) ? Duck : 1f; }
         private static float Real(float level) { return level <= Duck * 1.01f ? Math.Min(1f, level / Duck) : level; }
 
-        public static ISimpleAudioVolume FindSession(string processName, out int pid)
+        // device: where it plays; id: the same as long as it is the same session
+        public static ISimpleAudioVolume FindSession(string processName, out int pid, out string device, out string id)
         {
-            return GetVolumeObject(processName, out pid);
+            return GetVolumeObject(processName, out pid, out device, out id);
         }
 
         public static float GetAppVolume(string processName)
@@ -16935,74 +16952,123 @@ namespace SpotifyOverlay
         private static ISimpleAudioVolume GetVolumeObject(string processName)
         {
             int pid;
-            return GetVolumeObject(processName, out pid);
+            string device, id;
+            return GetVolumeObject(processName, out pid, out device, out id);
         }
 
-        private static ISimpleAudioVolume GetVolumeObject(string processName, out int foundPid)
+        private static volatile int nothingElsewhere = Environment.TickCount - 2000;
+
+        // The session that plays right now, on the standard device or another one. A program can have old silent ones as well,
+        // and it can stay on its device when another one becomes the standard. None is playing: the one on the standard device.
+        private static ISimpleAudioVolume GetVolumeObject(string processName, out int foundPid, out string device, out string id)
         {
             foundPid = 0;
-            IMMDeviceEnumerator deviceEnumerator = null;
-            IMMDevice speakers = null;
-            IAudioSessionManager2 mgr = null;
-            IAudioSessionEnumerator sessionEnumerator = null;
-
+            device = id = "";
+            IMMDeviceEnumerator all = null;
+            IMMDevice standard = null;
+            IMMDeviceCollection others = null;
+            ISimpleAudioVolume found = null;
             try
             {
-                deviceEnumerator = (IMMDeviceEnumerator)(new MMDeviceEnumerator());
-                deviceEnumerator.GetDefaultAudioEndpoint(0, 1, out speakers);
+                all = (IMMDeviceEnumerator)(new MMDeviceEnumerator());
+                string first = "";
+                bool playing = false;
+                if (all.GetDefaultAudioEndpoint(0, 1, out standard) >= 0 && standard != null)
+                {
+                    standard.GetId(out first);
+                    found = Search(standard, processName, false, out playing, out foundPid, out id);
+                    device = first;
+                }
+                if (playing) return found;
 
+                if (found != null && Environment.TickCount - nothingElsewhere < 2000) return found; // paused: asked again and again
+                int count = 0;
+                if (all.EnumAudioEndpoints(0, 1, out others) >= 0) others.GetCount(out count);
+                for (int i = 0; i < count; i++)
+                {
+                    IMMDevice d = null;
+                    try
+                    {
+                        if (others.Item(i, out d) < 0) continue;
+                        string name, otherId;
+                        int pid;
+                        if (d.GetId(out name) < 0 || name == first) continue;
+                        ISimpleAudioVolume other = Search(d, processName, true, out playing, out pid, out otherId);
+                        if (other == null) continue;
+                        if (found != null) Marshal.ReleaseComObject(found);
+                        found = other;
+                        foundPid = pid;
+                        device = name;
+                        id = otherId;
+                        return found;
+                    }
+                    finally { if (d != null) Marshal.ReleaseComObject(d); }
+                }
+                nothingElsewhere = Environment.TickCount;
+            }
+            catch { }
+            finally
+            {
+                if (others != null) Marshal.ReleaseComObject(others);
+                if (standard != null) Marshal.ReleaseComObject(standard);
+                if (all != null) Marshal.ReleaseComObject(all);
+            }
+            return found;
+        }
+
+        private static ISimpleAudioVolume Search(IMMDevice speakers, string processName, bool onlyPlaying, out bool playing, out int foundPid, out string id)
+        {
+            playing = false;
+            foundPid = 0;
+            id = "";
+            IAudioSessionManager2 mgr = null;
+            IAudioSessionEnumerator sessions = null;
+            IAudioSessionControl found = null;
+            try
+            {
                 Guid IID_IAudioSessionManager2 = typeof(IAudioSessionManager2).GUID;
                 object o;
                 speakers.Activate(ref IID_IAudioSessionManager2, 0, IntPtr.Zero, out o);
                 mgr = (IAudioSessionManager2)o;
-
-                mgr.GetSessionEnumerator(out sessionEnumerator);
+                mgr.GetSessionEnumerator(out sessions);
                 int count;
-                sessionEnumerator.GetCount(out count);
-
-                for (int i = 0; i < count; i++)
+                sessions.GetCount(out count);
+                for (int i = 0; i < count && !playing; i++)
                 {
                     IAudioSessionControl ctl = null;
-                    IAudioSessionControl2 ctl2 = null;
+                    bool keep = false;
                     try
                     {
-                        sessionEnumerator.GetSession(i, out ctl);
-                        ctl2 = ctl as IAudioSessionControl2;
-                        if (ctl2 != null)
-                        {
-                            uint pid;
-                            ctl2.GetProcessId(out pid);
-                            if (pid > 0)
-                            {
-                                // Much lighter than the Process class, which reads the list of all processes for a name
-                                string name = OverlayForm.ProgramName((int)pid);
-                                if (name == "") using (Process p = Process.GetProcessById((int)pid)) name = p.ProcessName; // slow
-                                if (string.Equals(name, processName, StringComparison.OrdinalIgnoreCase))
-                                {
-                                    foundPid = (int)pid;
-                                    return ctl as ISimpleAudioVolume;
-                                }
-                            }
-                        }
-                        if (ctl != null) Marshal.ReleaseComObject(ctl);
+                        sessions.GetSession(i, out ctl);
+                        IAudioSessionControl2 ctl2 = ctl as IAudioSessionControl2;
+                        uint pid;
+                        int state;
+                        if (ctl2 == null || ctl2.GetState(out state) < 0 || state == 2 || (state != 1 && (onlyPlaying || found != null))) continue;
+                        ctl2.GetProcessId(out pid);
+                        if (pid == 0) continue;
+                        // Much lighter than the Process class, which reads the list of all processes for a name
+                        string name = OverlayForm.ProgramName((int)pid);
+                        if (name == "") using (Process p = Process.GetProcessById((int)pid)) name = p.ProcessName; // slow
+                        if (!string.Equals(name, processName, StringComparison.OrdinalIgnoreCase)) continue;
+                        ctl2.GetSessionInstanceIdentifier(out id);
+                        foundPid = (int)pid;
+                        playing = state == 1;
+                        if (found != null) Marshal.ReleaseComObject(found);
+                        found = ctl;
+                        keep = true;
                     }
-                    catch
-                    {
-                        if (ctl != null) Marshal.ReleaseComObject(ctl);
-                    }
+                    catch { }
+                    finally { if (ctl != null && !keep) Marshal.ReleaseComObject(ctl); }
                 }
             }
             catch { }
             finally
             {
-                if (sessionEnumerator != null) Marshal.ReleaseComObject(sessionEnumerator);
+                if (sessions != null) Marshal.ReleaseComObject(sessions);
                 if (mgr != null) Marshal.ReleaseComObject(mgr);
-                if (speakers != null) Marshal.ReleaseComObject(speakers);
-                if (deviceEnumerator != null) Marshal.ReleaseComObject(deviceEnumerator);
             }
-            return null;
+            return found as ISimpleAudioVolume;
         }
-
         [ComImport]
         [Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
         private class MMDeviceEnumerator { }
@@ -17010,9 +17076,19 @@ namespace SpotifyOverlay
         [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         private interface IMMDeviceEnumerator
         {
-            int NotImpl1();
+            [PreserveSig]
+            int EnumAudioEndpoints(int dataFlow, int stateMask, out IMMDeviceCollection devices);
             [PreserveSig]
             int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppDevice);
+        }
+
+        [Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IMMDeviceCollection
+        {
+            [PreserveSig]
+            int GetCount(out int count);
+            [PreserveSig]
+            int Item(int index, out IMMDevice device);
         }
 
         [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -17020,6 +17096,9 @@ namespace SpotifyOverlay
         {
             [PreserveSig]
             int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
+            int NotImpl1();
+            [PreserveSig]
+            int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
         }
 
         [Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -17046,7 +17125,9 @@ namespace SpotifyOverlay
         [Guid("bfb7ff88-7239-4fc9-8fa2-07c950be9c6d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         private interface IAudioSessionControl2
         {
-            int NotImpl0(); int NotImpl1(); int NotImpl2(); int NotImpl3();
+            [PreserveSig]
+            int GetState(out int state);
+            int NotImpl1(); int NotImpl2(); int NotImpl3();
             int NotImpl4(); int NotImpl5(); int NotImpl6(); int NotImpl7(); int NotImpl8();
             [PreserveSig]
             int GetSessionIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string pRetVal);
