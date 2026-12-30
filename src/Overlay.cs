@@ -5592,8 +5592,7 @@ namespace SpotifyOverlay
             RectangleF to = MiniRect();
             headerPanel.SuspendLayout();
             MoveHeaderControl(picArt, to, 8, 8, 40, 40);
-            MoveHeaderControl(lblTrack, to, 57, 6, MINI_W - 69, 22);
-            MoveHeaderControl(lblArtist, to, 57, 26, MINI_W - 69, 18);
+            PlaceTitle();
 
             // Buttons are gone in the first third of the way, before cover and text pass over them
             float alpha = Math.Max(0f, 1f - mini * 3f);
@@ -5673,8 +5672,11 @@ namespace SpotifyOverlay
         private void PlaceTitle()
         {
             RectangleF to = MiniRect();
-            MoveHeaderControl(lblTrack, to, 57, 6, MINI_W - 69, 22);
             MoveHeaderControl(lblArtist, to, 57, 26, MINI_W - 69, 18);
+            MoveHeaderControl(lblTrack, to, 57, 6, MINI_W - 69, 22);
+            // The title is in front: where it reaches into the line below, it hides the top of the artist
+            int height = lblArtist.Top - lblTrack.Top;
+            if (lblTrack.Height > height) lblTrack.Height = height;
         }
 
         private void DrawBadge(Graphics g)
