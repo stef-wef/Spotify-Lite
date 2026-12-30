@@ -1,7 +1,7 @@
 {
-  "version": "1.12.1",
-  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/2430309be071937de631fc2483edc62c49ca2dea/release/Spotify_Lite.zip",
-  "sha256": "3be7a235fc2d934c7907377a716b6f0623932484fec9ef9e57ecc979965921c0",
-  "notes": "• Behoben: Mit eingeschaltetem Equalizer war die Musik viel zu leise",
-  "notes_en": "• Fixed: the music was far too quiet while the equalizer was on"
+  "version": "1.13.0",
+  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/91fc2ba8438abda466c787f42490b1f37e117f3b/release/Spotify_Lite.zip",
+  "sha256": "a5b78e90e25ac0cd79f8e9fc21100887fd42641c6dd0ae599ce532bcffeb4c86",
+  "notes": "• Neu: Songtexte. Das Mikrofon neben dem Herz zeigt die vorige, die aktuelle und die nächste Zeile im Takt der Musik, auch in der Mini-Ansicht\n• Die Texte kommen von lrclib.net. Nur solange sie eingeschaltet sind, gehen dafür Titel, Künstler, Album und Länge des Songs dorthin",
+  "notes_en": "• New: lyrics. The microphone next to the heart shows the previous, the current and the next line in time with the music, also in the small view\n• The lyrics come from lrclib.net. Only while they are switched on, title, artist, album and length of the song are sent there"
 }
