@@ -1,7 +1,7 @@
 {
-  "version": "1.13.1",
-  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/c38688bdde3e302debb11ad1328ca80fe01dfaca/release/Spotify_Lite.zip",
-  "sha256": "ed2fbd27c6efbc1d27af325a6a298a36da93c3f1992e0b67be16cc40e5724795",
-  "notes": "• Wiederholen ist jetzt einfach: Ein Klick spielt den Song noch einmal. Ein Doppelklick wiederholt ihn immer wieder, bis du ausschaltest oder überspringst. Ein Rechtsklick wiederholt die ganze Playlist oder das Album\n• Der Equalizer bleibt an, wenn die Musik auf andere Kopfhörer oder Lautsprecher wechselt oder der Player neu startet",
-  "notes_en": "• Repeat is simple now: one click plays the song once more. A double click repeats it again and again, until you switch it off or skip. A right click repeats the whole playlist or album\n• The equalizer stays on when the music moves to other headphones or speakers or the player restarts"
+  "version": "1.13.2",
+  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/8502528f89768cd88e29149c5faca05f37dc0707/release/Spotify_Lite.zip",
+  "sha256": "bdcbb784fabce12a8814ba3fe63934d10ccefce0c8233b2856508e811f7e021b",
+  "notes": "• Der Interpret ist in der Mini-Ansicht oben nicht mehr abgeschnitten, auch nicht in der grossen Ansicht mit Lossless-Zeichen",
+  "notes_en": "• The artist is no longer cut off at the top in the small view, nor in the large view with the Lossless sign"
 }
