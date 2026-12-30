@@ -1,7 +1,7 @@
 {
-  "version": "1.13.0",
-  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/91fc2ba8438abda466c787f42490b1f37e117f3b/release/Spotify_Lite.zip",
-  "sha256": "a5b78e90e25ac0cd79f8e9fc21100887fd42641c6dd0ae599ce532bcffeb4c86",
-  "notes": "• Neu: Songtexte. Das Mikrofon neben dem Herz zeigt die vorige, die aktuelle und die nächste Zeile im Takt der Musik, auch in der Mini-Ansicht\n• Die Texte kommen von lrclib.net. Nur solange sie eingeschaltet sind, gehen dafür Titel, Künstler, Album und Länge des Songs dorthin",
-  "notes_en": "• New: lyrics. The microphone next to the heart shows the previous, the current and the next line in time with the music, also in the small view\n• The lyrics come from lrclib.net. Only while they are switched on, title, artist, album and length of the song are sent there"
+  "version": "1.13.1",
+  "zip_url": "https://github.com/stef-wef/Spotify-Lite/raw/c38688bdde3e302debb11ad1328ca80fe01dfaca/release/Spotify_Lite.zip",
+  "sha256": "ed2fbd27c6efbc1d27af325a6a298a36da93c3f1992e0b67be16cc40e5724795",
+  "notes": "• Wiederholen ist jetzt einfach: Ein Klick spielt den Song noch einmal. Ein Doppelklick wiederholt ihn immer wieder, bis du ausschaltest oder überspringst. Ein Rechtsklick wiederholt die ganze Playlist oder das Album\n• Der Equalizer bleibt an, wenn die Musik auf andere Kopfhörer oder Lautsprecher wechselt oder der Player neu startet",
+  "notes_en": "• Repeat is simple now: one click plays the song once more. A double click repeats it again and again, until you switch it off or skip. A right click repeats the whole playlist or album\n• The equalizer stays on when the music moves to other headphones or speakers or the player restarts"
 }
